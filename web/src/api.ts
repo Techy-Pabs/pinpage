@@ -199,7 +199,7 @@ async function errorFrom(response: Response): Promise<ApiError> {
 
 // --- Requests ----------------------------------------------------------------------------------
 
-type RequestOptions = { body?: unknown; form?: FormData };
+type RequestOptions = { body?: unknown; form?: FormData; signal?: AbortSignal };
 
 async function request<T>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
   const token = getToken();
@@ -214,8 +214,12 @@ async function request<T>(method: string, path: string, options: RequestOptions 
       method,
       headers,
       body: options.form ?? (options.body === undefined ? undefined : JSON.stringify(options.body)),
+      signal: options.signal,
     });
-  } catch {
+  } catch (error) {
+    // Aborted on purpose (the user left): not a failure to report
+    if (options.signal?.aborted) throw new ApiError("The request was cancelled.", 0, "aborted");
+    if (error instanceof DOMException && error.name === "AbortError") throw new ApiError("The request was cancelled.", 0, "aborted");
     throw new ApiError(NETWORK_MESSAGE, 0, "network_error");
   }
 
@@ -315,4 +319,72 @@ export function deleteDocument(id: string): Promise<void> {
 
 export function getLimits(): Promise<Limits> {
   return request<Limits>("GET", "/limits");
+}
+
+/** GET /documents/{id}/sections: exactly SectionResponse. */
+export type Section = {
+  number: string | null; // "4.2", "Section 4"; null for a heading without one
+  title: string;
+  level: number; // 1 is the top level
+  start_page: number;
+  end_page: number;
+  kind: "body" | "front_matter";
+};
+
+export type Conversation = {
+  id: string;
+  document_id: string;
+  title: string; // "New conversation" until the first question
+  created_at: string;
+  updated_at: string;
+};
+
+/** One source of an answer; marker is how the answer's text cites it ("S1" for [S1]). */
+export type Citation = {
+  marker: string;
+  page_start: number;
+  page_end: number;
+  section_number: string | null;
+  section_title: string;
+  snippet: string;
+};
+
+export type Message = {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  outcome: "answered" | "not_found" | null;
+  citations: Citation[] | null;
+  mode: "question" | "page" | "section" | null;
+  retrieval_query: string | null;
+  created_at: string;
+};
+
+export type ConversationDetail = Conversation & { messages: Message[] };
+
+/** The API's longest question (QuestionRequest), in characters. */
+export const MAX_QUESTION_LENGTH = 2000;
+
+export function getSections(documentId: string): Promise<Section[]> {
+  return request<Section[]>("GET", `/documents/${encodeURIComponent(documentId)}/sections`);
+}
+
+export function listConversations(documentId: string): Promise<Conversation[]> {
+  return request<Conversation[]>("GET", `/documents/${encodeURIComponent(documentId)}/conversations`);
+}
+
+export function startConversation(documentId: string): Promise<Conversation> {
+  return request<Conversation>("POST", `/documents/${encodeURIComponent(documentId)}/conversations`);
+}
+
+export function getConversation(id: string, signal?: AbortSignal): Promise<ConversationDetail> {
+  return request<ConversationDetail>("GET", `/conversations/${encodeURIComponent(id)}`, { signal });
+}
+
+/** Asks a question; resolves with the answer. Aborting stops the wait, not the server. */
+export function askQuestion(conversationId: string, content: string, signal?: AbortSignal): Promise<Message> {
+  return request<Message>("POST", `/conversations/${encodeURIComponent(conversationId)}/messages`, {
+    body: { content },
+    signal,
+  });
 }
