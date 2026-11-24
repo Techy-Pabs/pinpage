@@ -15,7 +15,7 @@ from tests.pdfs import LONG_TEXT, text_pdf
 
 RESPONSE_FIELDS = {
     "id", "title", "original_filename", "size_bytes", "page_count", "status", "stage",
-    "error_code", "error_message", "created_at", "processed_at",
+    "error_code", "error_message", "created_at", "processed_at", "needs_reembedding",
 }
 NOT_FOUND = {"error": {"code": "document_not_found", "message": "Document not found."}}
 PAGE_ONE = f"First page. {LONG_TEXT}"

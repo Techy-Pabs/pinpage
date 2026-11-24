@@ -54,9 +54,45 @@ _CLASSIFIER_LABEL = re.compile(
 
 # nemotron-3-embed-1b was trained with these prefixes (see its model card).
 # Through an OpenAI-compatible endpoint they must be added to the text.
-_NEMOTRON_PREFIXES: dict[EmbeddingMode, str] = {"query": "query: ", "document": "passage: "}
+# Text written before each input, by embedding model. A model not listed
+# gets none. Nemotron 3 Embed's card says to write "query: " and "passage: "
+# into the text of /v1/embeddings requests. Nemotron 3.5 Embed's card applies
+# them through a chat template or an input_type field instead, which
+# OpenRouter's /embeddings can't send; measured both ways (quality/RESULTS.md,
+# 2026-11-24), no prefix ranked the same and separated answerable from
+# unanswerable questions better, so it gets none.
+TEXT_PREFIXES: dict[EmbeddingMode, str] = {"query": "query: ", "document": "passage: "}
+NO_PREFIXES: dict[EmbeddingMode, str] = {"query": "", "document": ""}
+EMBEDDING_PREFIXES: dict[str, dict[EmbeddingMode, str]] = {
+    "nvidia/nemotron-3-embed-1b:free": TEXT_PREFIXES,
+    "nvidia/nemotron-3.5-embed-1b:free": NO_PREFIXES,
+}
+
+# The embedding id of the fake AIs: their vectors mean nothing to a real model
+FAKE_EMBEDDING_ID = "local-fake"
+
+
+def embedding_prefixes(model: str, choice: str = "auto") -> dict[EmbeddingMode, str]:
+    """The prefixes for this model: the table's (auto), query:/passage: in the
+    text (text), or none (none). AI_EMBEDDING_PREFIX picks; auto is normal."""
+    if choice == "text":
+        return TEXT_PREFIXES
+    if choice == "none":
+        return NO_PREFIXES
+    return EMBEDDING_PREFIXES.get(model, NO_PREFIXES)
+
+
+def embedding_id(model: str, prefixes: dict[EmbeddingMode, str]) -> str:
+    """What made a vector: the model, and the prefixes if any. Vectors with
+    different ids can't be compared, so documents record it."""
+    if not any(prefixes.values()):
+        return model
+    return f"{model} [{prefixes['query'].strip()}/{prefixes['document'].strip()}]"
 
 T = TypeVar("T")
+
+# A model OpenRouter no longer serves (410 Gone) or never knew (404)
+RETIRED_STATUSES = (404, 410)
 
 
 # finish_reason when the reply hit max_tokens before the model finished
@@ -200,6 +236,9 @@ class RequestPacer:
 class AIClient(ABC):
     # True for FakeAI: its embeddings mean nothing to the real model
     is_fake = False
+    # Recorded on each document it embeds (documents.embedding_model); a
+    # document is only searched with query vectors of the same id
+    embedding_id = "unknown"
 
     @abstractmethod
     def generate(self, system_prompt: str, history: list[ChatMessage], max_tokens: int | None = None) -> ChatReply:
@@ -231,11 +270,14 @@ class OpenRouterAI(AIClient):
         timeout_seconds: float,
         max_tokens: int,
         pacer: RequestPacer,
+        embedding_prefix: str = "auto",
     ):
         self._api_key = api_key
         self._base_url = base_url
         self.chat_models = chat_models
         self.embedding_model = embedding_model
+        self.prefixes = embedding_prefixes(embedding_model, embedding_prefix)
+        self.embedding_id = embedding_id(embedding_model, self.prefixes)
         self.dimensions = dimensions
         self._timeout_seconds = timeout_seconds
         self._max_tokens = max_tokens
@@ -254,6 +296,7 @@ class OpenRouterAI(AIClient):
             timeout_seconds=config.ai_timeout_seconds,
             max_tokens=config.ai_max_tokens,
             pacer=RequestPacer(config.ai_requests_per_minute),
+            embedding_prefix=config.ai_embedding_prefix,
         )
 
     def __repr__(self) -> str:
@@ -291,7 +334,7 @@ class OpenRouterAI(AIClient):
                 logger.info("AI %s attempt %d failed (%s); trying once more", operation, attempt, error)
         raise AssertionError("unreachable")
 
-    def _call(self, operation: str, send: Callable[[], T]) -> T:
+    def _call(self, operation: str, send: Callable[[], T], models: list[str]) -> T:
         """Sends one request, turning every openai error into AIServiceError."""
         try:
             return send()
@@ -299,6 +342,14 @@ class OpenRouterAI(AIClient):
             if _is_daily_limit(error):
                 logger.warning("AI %s: provider returned HTTP 429 (daily limit)", operation)
                 raise DailyLimitReached() from None
+            if error.status_code in RETIRED_STATUSES:
+                # Not a passing failure: the model is gone, and only a new setting fixes it
+                setting = "AI_EMBEDDING_MODEL" if operation == "embedding" else "AI_CHAT_MODEL / AI_CHAT_FALLBACK_MODELS"
+                logger.error(
+                    "AI %s: model %s is retired or unknown at the provider (HTTP %s). Set %s to an available model",
+                    operation, ", ".join(models), error.status_code, setting,
+                )
+                raise AIServiceError(f"model retired (HTTP {error.status_code})", retryable=False) from None
             # The status code and OpenRouter's reason fields, never the
             # message text: the error body could echo the request
             logger.warning("AI %s: provider returned HTTP %s%s", operation, error.status_code, reported_reason(error.body))
@@ -323,7 +374,7 @@ class OpenRouterAI(AIClient):
             # (for example its provider is down), the next one is tried,
             # all within this one request
             **({"extra_body": {"models": models}} if len(models) > 1 else {}),
-        ))
+        ), models)
         if len(models) > 1 and not _same_model(response.model, models[0]):
             # OpenRouter doesn't say why the primary didn't answer, only who did
             logger.warning("AI primary chat model %s didn't answer; fallback model=%s did", models[0], response.model)
@@ -368,13 +419,13 @@ class OpenRouterAI(AIClient):
     # --- Embeddings --------------------------------------------------------------------
 
     def _embed_once(self, texts: list[str], mode: EmbeddingMode) -> list[list[float]]:
-        prefix = _NEMOTRON_PREFIXES[mode] if "nemotron" in self.embedding_model else ""
+        prefix = self.prefixes[mode]
         timeout = request_timeout(self._timeout_seconds)
         response = self._call("embedding", lambda: self.client.embeddings.create(
             model=self.embedding_model,
             input=[prefix + text for text in texts],
             timeout=timeout,
-        ))
+        ), [self.embedding_model])
         # Results carry their position; sort so they line up with the texts
         vectors = [item.embedding for item in sorted(response.data or [], key=lambda d: d.index)]
         if len(vectors) != len(texts) or any(not v for v in vectors):
@@ -448,6 +499,7 @@ class FakeAI(AIClient):
     """
 
     is_fake = True
+    embedding_id = FAKE_EMBEDDING_ID
     # Stands in for AI_TIMEOUT_SECONDS
     usual_timeout = 45.0
 

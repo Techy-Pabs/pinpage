@@ -91,7 +91,14 @@ class Settings(BaseSettings):
     # Tried in order if the chat model can't answer (comma separated). The
     # primary and fallbacks were chosen from the Milestone 4 comparison
     ai_chat_fallback_models: str = "nvidia/nemotron-3.5-lightning:free,nvidia/nemotron-3.5-super-vl:free"
-    ai_embedding_model: str = "nvidia/nemotron-3-embed-1b:free"
+    # Nemotron 3.5 Embed 1B: 2,048 values, in the same text embedding space
+    # as Nemotron 3 Embed 1B (retired on OpenRouter, HTTP 410)
+    ai_embedding_model: str = "nvidia/nemotron-3.5-embed-1b:free"
+    # The text written before each input: auto (the model's own, from the
+    # table in app.services.ai: none for Nemotron 3.5 Embed), text
+    # ("query: " / "passage: ") or none.
+    # Changing it changes the documents' embedding id: they need preparing again
+    ai_embedding_prefix: Literal["auto", "text", "none"] = "auto"
     # Must match the document_chunks.embedding column, fixed by the migration
     embedding_dimensions: int = 2048
     # Long enough for a model that thinks before it answers, and for

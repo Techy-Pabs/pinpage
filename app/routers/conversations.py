@@ -48,6 +48,15 @@ def embedded_with_fake_ai() -> ApiError:
     )
 
 
+def embedding_model_changed() -> ApiError:
+    return ApiError(
+        status.HTTP_409_CONFLICT,
+        "embedding_model_changed",
+        "This document was prepared with an embedding model Pinpage no longer uses. "
+        "Retry it from the library to prepare it again.",
+    )
+
+
 def ai_unavailable() -> ApiError:
     return ApiError(
         status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -165,7 +174,8 @@ def ask_question(
     429 daily_limit_reached after DAILY_QUESTIONS_PER_USER questions in a
     day (UTC); 503 ai_unavailable, with nothing saved, if the AI can't answer.
     409 embedded_with_fake_ai if the document was embedded by the local fake
-    AI and the real one is in use: retry the document first."""
+    AI and the real one is in use, or 409 embedding_model_changed if another
+    embedding model embedded it: retry the document first."""
     question = body.content
 
     # 1. The daily limit
@@ -181,10 +191,10 @@ def ask_question(
     # 2 to 7. What the question asks for, then the answer in that mode
     try:
         answer = modes.answer_message(db, ai, current_user.id, document, history, question, follow_up)
-    except modes.EmbeddedWithFakeAI:
-        # Fake vectors mean nothing to the real model: no AI request, nothing counted
+    except modes.EmbeddingMismatch as mismatch:
+        # Another model's vectors mean nothing to this one: no AI request, nothing counted
         db.rollback()
-        raise embedded_with_fake_ai() from None
+        raise (embedded_with_fake_ai() if mismatch.fake else embedding_model_changed()) from None
     except AIServiceError:
         db.rollback()
         raise ai_unavailable() from None

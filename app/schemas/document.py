@@ -22,6 +22,9 @@ class DocumentResponse(BaseModel):
     error_message: str | None
     created_at: datetime
     processed_at: datetime | None
+    # Ready, but embedded by another embedding model (or the local test AI):
+    # retry it (POST /documents/{id}/retry) before asking questions about it
+    needs_reembedding: bool = False
 
 
 class PageResponse(BaseModel):

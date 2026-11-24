@@ -12,7 +12,8 @@ from app.core.config import Settings, settings
 from app.core.errors import DEFAULT_CODES, ApiError, error_body
 from app.db.session import SessionLocal
 from app.routers import auth, conversations, documents, limits, usage
-from app.services.processing import mark_stuck_documents
+from app.dependencies import get_ai
+from app.services.processing import count_stale_documents, mark_stuck_documents
 
 # Show INFO logs from our own modules
 logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(name)s: %(message)s")
@@ -39,6 +40,17 @@ async def lifespan(app: FastAPI):
     except Exception as error:
         # A housekeeping step: log it and start anyway
         logger.error("Startup check for stuck documents failed (%s)", type(error).__name__)
+    try:
+        ai = app.dependency_overrides.get(get_ai, get_ai)()
+        stale = count_stale_documents(app.state.session_factory, ai)
+        if stale:
+            logger.warning(
+                "%d ready document(s) were embedded by another model than %s: they need preparing again "
+                "(retry them in the library, or run python -m app.cli.reembed)",
+                stale, ai.embedding_id,
+            )
+    except Exception as error:
+        logger.error("Startup check for documents to embed again failed (%s)", type(error).__name__)
     yield
 
 

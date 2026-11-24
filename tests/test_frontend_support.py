@@ -254,6 +254,7 @@ class RealAI(FakeAI):
     """Stands in for OpenRouterAI: fixed vectors, but not marked fake."""
 
     is_fake = False
+    embedding_id = "test/real-embedder"
 
 
 @pytest.fixture
@@ -295,7 +296,7 @@ def test_with_the_fake_ai_the_whole_flow_works_and_answers_cite_an_excerpt(clien
     document_id = handbook()
 
     document = db.get(Document, document_id)
-    assert document.status == STATUS_READY and document.embedded_with_fake_ai is True
+    assert document.status == STATUS_READY and document.embedding_model == "local-fake"
     answer = ask(client, alice, document_id).json()
     assert answer["outcome"] == "answered" and answer["content"].endswith("[S1].")
     assert [c["marker"] for c in answer["citations"]] == ["S1"]
@@ -310,7 +311,7 @@ def test_a_document_embedded_with_the_real_ai_is_not_marked(db, handbook, use_ai
 
     document_id = handbook()
 
-    assert db.get(Document, document_id).embedded_with_fake_ai is False
+    assert db.get(Document, document_id).embedding_model == "test/real-embedder"
 
 
 def test_a_fake_embedded_document_cannot_be_asked_with_the_real_ai_until_it_is_retried(
@@ -338,7 +339,7 @@ def test_a_fake_embedded_document_cannot_be_asked_with_the_real_ai_until_it_is_r
     assert retried.status_code == 202
     db.expire_all()
     document = db.get(Document, document_id)
-    assert document.status == STATUS_READY and document.embedded_with_fake_ai is False
+    assert document.status == STATUS_READY and document.embedding_model == "test/real-embedder"
     assert sum(len(c["texts"]) for c in real.embed_calls if c["mode"] == "document") == chunks
     assert db.scalar(select(func.count()).select_from(DocumentChunk).where(DocumentChunk.embedding.is_(None))) == 0
 
@@ -364,7 +365,7 @@ def test_retrying_a_partly_fake_document_re_embeds_all_of_it_and_clears_the_mark
     document_id = handbook()
 
     document = db.get(Document, document_id)
-    assert (document.status, document.error_code, document.embedded_with_fake_ai) == ("failed", "ai_unavailable", True)
+    assert (document.status, document.error_code, document.embedding_model) == ("failed", "ai_unavailable", "local-fake")
     chunks = count(db, DocumentChunk)
     assert chunks >= 2  # one fake batch saved, the rest still missing
     embedded = select(func.count()).select_from(DocumentChunk).where(DocumentChunk.embedding.is_not(None))
@@ -375,7 +376,7 @@ def test_retrying_a_partly_fake_document_re_embeds_all_of_it_and_clears_the_mark
 
     db.expire_all()
     document = db.get(Document, document_id)
-    assert document.status == STATUS_READY and document.embedded_with_fake_ai is False
+    assert document.status == STATUS_READY and document.embedding_model == "test/real-embedder"
     # Every chunk, including the one the fake AI embedded, was embedded again by the real AI
     assert sum(len(c["texts"]) for c in real.embed_calls if c["mode"] == "document") == chunks
     assert db.scalar(embedded) == chunks
@@ -388,9 +389,9 @@ def test_the_answering_code_refuses_a_fake_embedded_document_to_the_real_ai(db, 
     user_id = db.scalar(select(User.id).where(User.email == "alice@example.com"))
     real = RealAI()
 
-    with pytest.raises(modes.EmbeddedWithFakeAI):
+    with pytest.raises(modes.EmbeddingMismatch):
         modes.answer_message(db, real, user_id, document, [], "How many days of annual leave?", False)
-    with pytest.raises(modes.EmbeddedWithFakeAI):
+    with pytest.raises(modes.EmbeddingMismatch):
         modes.answer_message(db, real, user_id, document, [], "What does page 1 say?", False)
     assert real.embed_calls == [] and real.reply_calls == []  # refused before any AI request
 

@@ -419,7 +419,8 @@ def test_ai_defaults_match_shopassist(clean_env):
     assert settings.ai_chat_models == [
         "nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-lightning:free", "nvidia/nemotron-3.5-super-vl:free",
     ]
-    assert settings.ai_embedding_model == "nvidia/nemotron-3-embed-1b:free"
+    assert settings.ai_embedding_model == "nvidia/nemotron-3.5-embed-1b:free"
+    assert settings.ai_embedding_prefix == "auto"
     assert settings.embedding_dimensions == 2048
     assert settings.ai_timeout_seconds == 45
     assert (settings.embedding_batch_size, settings.ai_requests_per_minute) == (64, 15)

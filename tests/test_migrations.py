@@ -28,6 +28,7 @@ USAGE_REVISION = "f4a9c1d6e2b8"
 SECTION_KIND_REVISION = "0b6d3e9f1a57"
 MESSAGE_MODE_REVISION = "1c8e5a7b3d90"
 FAKE_AI_MARK_REVISION = "5e7a2c9d4b61"
+STAGE_REVISION = "9d4f6b2a8c13"
 M1_TABLES = {"users", "workspaces", "workspace_members", "documents", "document_pages"}
 RUN_A_TABLES = M1_TABLES | {"document_sections", "document_chunks"}
 CONVERSATION_TABLES = RUN_A_TABLES | {"conversations", "messages"}
@@ -78,7 +79,10 @@ def test_upgrade_matches_the_models(migrations_engine, alembic_config):
 def test_upgrade_downgrade_and_upgrade_again(migrations_engine, alembic_config):
     command.upgrade(alembic_config, "head")
 
-    command.downgrade(alembic_config, "-1")  # undo only the processing stage
+    command.downgrade(alembic_config, "-1")  # undo only the recorded embedding model
+    assert tables(migrations_engine) == ALL_TABLES
+
+    command.downgrade(alembic_config, "-1")  # then only the processing stage
     assert tables(migrations_engine) == ALL_TABLES
 
     command.downgrade(alembic_config, "-1")  # then only the fake embeddings mark
@@ -266,6 +270,7 @@ def test_existing_answers_get_mode_question(migrations_engine, alembic_config):
 
 
 def test_existing_documents_are_not_marked_as_fake_embedded(migrations_engine, alembic_config):
+    """The fake embeddings mark as it was added (later replaced by embedding_model)."""
     command.upgrade(alembic_config, MESSAGE_MODE_REVISION)
     with migrations_engine.begin() as conn:
         workspace_id = conn.scalar(text(
@@ -276,7 +281,7 @@ def test_existing_documents_are_not_marked_as_fake_embedded(migrations_engine, a
             "status) VALUES (gen_random_uuid(), :w, 't', 't.pdf', 'k', 1, repeat('a', 64), 'ready')"
         ), {"w": workspace_id})
 
-    command.upgrade(alembic_config, "head")
+    command.upgrade(alembic_config, FAKE_AI_MARK_REVISION)
     with migrations_engine.connect() as conn:
         assert conn.scalar(text("SELECT embedded_with_fake_ai FROM documents")) is False
 
@@ -305,3 +310,40 @@ def test_documents_already_processing_get_the_first_stage(migrations_engine, ale
     command.downgrade(alembic_config, FAKE_AI_MARK_REVISION)
     with migrations_engine.connect() as conn:
         assert conn.scalar(text("SELECT count(*) FROM documents")) == 3  # the documents stay
+
+
+def test_the_fake_mark_becomes_the_recorded_embedding_model(migrations_engine, alembic_config):
+    command.upgrade(alembic_config, STAGE_REVISION)
+    with migrations_engine.begin() as conn:
+        workspace_id = conn.scalar(text(
+            "INSERT INTO workspaces (id, name, kind) VALUES (gen_random_uuid(), 'Personal', 'personal') RETURNING id"
+        ))
+        ids = {}
+        for n, (name, fake) in enumerate([("fake", True), ("embedded", False), ("empty", False)]):
+            ids[name] = conn.scalar(text(
+                "INSERT INTO documents (id, workspace_id, title, original_filename, storage_key, size_bytes, sha256, "
+                "status, embedded_with_fake_ai) VALUES (gen_random_uuid(), :w, :t, 't.pdf', :k, 1, repeat(:h, 64), "
+                "'ready', :fake) RETURNING id"
+            ), {"w": workspace_id, "t": name, "k": f"k{n}", "h": "abc"[n], "fake": fake})
+        for name in ("fake", "embedded"):
+            section = conn.scalar(text(
+                "INSERT INTO document_sections (id, document_id, position, title, level, start_page, end_page) "
+                "VALUES (gen_random_uuid(), :d, 0, 'S', 1, 1, 1) RETURNING id"
+            ), {"d": ids[name]})
+            conn.execute(text(
+                "INSERT INTO document_chunks (id, document_id, section_id, position, page_start, page_end, content, embedding) "
+                "VALUES (gen_random_uuid(), :d, :s, 0, 1, 1, 'text', :e)"
+            ), {"d": ids[name], "s": section, "e": "[" + ",".join(["0.1"] * 2048) + "]"})
+
+    command.upgrade(alembic_config, "head")
+    with migrations_engine.connect() as conn:
+        models = dict(conn.execute(text("SELECT title, embedding_model FROM documents")).all())
+        columns = {c["name"] for c in inspect(conn).get_columns("documents")}
+    # Which real model embedded the others was never recorded: they never match one
+    assert models == {"fake": "local-fake", "embedded": "unrecorded", "empty": None}
+    assert "embedded_with_fake_ai" not in columns
+
+    command.downgrade(alembic_config, STAGE_REVISION)
+    with migrations_engine.connect() as conn:
+        marks = dict(conn.execute(text("SELECT title, embedded_with_fake_ai FROM documents")).all())
+    assert marks == {"fake": True, "embedded": False, "empty": False}

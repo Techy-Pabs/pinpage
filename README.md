@@ -49,7 +49,7 @@ AI_PROVIDER=fake
 
 Embeddings and answers are then fake and make no AI request: every answer cites the first excerpt, so citations still work, and follow up questions aren't rewritten. Uploads still use your real R2 bucket. The app refuses to start with `AI_PROVIDER=fake` unless `APP_ENV=development`, and `APP_ENV` defaults to `production`, so a deployment can't switch it on by accident.
 
-A document embedded by the fake AI is marked (`embedded_with_fake_ai` on the document's row), because fake vectors mean nothing to the real model. Once you switch back to `AI_PROVIDER=openrouter`, asking about it gives 409 `embedded_with_fake_ai`; `POST /documents/{id}/retry` embeds all its chunks again with the real AI and clears the mark.
+Every document records what embedded it (`embedding_model` on the document's row: `local-fake` for the fake AI), because fake vectors mean nothing to the real model. Once you switch back to `AI_PROVIDER=openrouter`, asking about a document the fake AI embedded gives 409 `embedded_with_fake_ai`, and the library shows it as needing preparing again; `POST /documents/{id}/retry` embeds all its chunks again with the real AI. See [Changing the embedding model](#changing-the-embedding-model).
 
 The API listens on port **8001** and the database on **5433** on your machine, so Pinpage can run next to ShopAssist (which uses 8000 and 5432). Inside Docker they use the usual ports.
 
@@ -94,16 +94,16 @@ Every document endpoint needs a login (`Authorization: Bearer <token>`). Swagger
 | POST /auth/login | Returns a JWT | 200 | 401 `invalid_credentials`, 429 `too_many_attempts` |
 | GET /auth/me | The logged in user | 200 | 401 |
 | POST /documents | Uploads a PDF (multipart form: `file`, optional `title`) | 202, status `processing` | 400 `not_pdf`, 403 `document_limit_reached`, 409 `duplicate_document`, 413 `file_too_large`, 502 `storage_error` |
-| GET /documents | Your documents, newest first | 200 | 401 |
+| GET /documents | Your documents, newest first. `needs_reembedding` is true for a ready document embedded by another embedding model (or the local fake AI): retry it before asking about it | 200 | 401 |
 | GET /documents/{id} | One document and its status. While `processing`, `stage` says what it is doing: `extracting`, `finding_sections` or `embedding` (null in any other status) | 200 | 404 `document_not_found` |
 | GET /documents/{id}/pages/{page_number} | The text of one page (pages start at 1) | 200 | 404 `document_not_found` or `page_not_found`, 409 `document_not_ready` |
 | GET /documents/{id}/sections | The detected sections in order, with their pages and `kind` (`body` or `front_matter`) | 200 | 404, 409 `document_not_ready` |
-| POST /documents/{id}/retry | Restarts processing after `interrupted` or `ai_unavailable`, from the first unfinished stage. Also redoes all the embeddings of a ready document embedded by the local fake AI, once the real AI is in use | 202, status `processing` | 404, 409 `retry_not_allowed`, 403 `document_limit_reached` |
+| POST /documents/{id}/retry | Restarts processing after `interrupted` or `ai_unavailable`, from the first unfinished stage. Also redoes all the embeddings of a ready document that `needs_reembedding` (embedded by another model, or by the local fake AI once the real AI is in use) | 202, status `processing` | 404, 409 `retry_not_allowed`, 403 `document_limit_reached` |
 | GET /documents/{id}/file | A signed link to the original PDF, with `expires_in` | 200 | 404, 409 `document_not_ready`, 502 |
 | POST /documents/{id}/conversations | Starts a conversation with a ready document | 201 | 404, 409 `document_not_ready` |
 | GET /documents/{id}/conversations | Your conversations with this document, newest first | 200 | 404 |
 | GET /conversations/{id} | One conversation with its messages, oldest first | 200 | 404 `conversation_not_found` |
-| POST /conversations/{id}/messages | Asks a question (`{"content": "..."}`, up to 2,000 characters) and returns the answer with its citations | 201 | 404, 409 `embedded_with_fake_ai` (retry the document first), 422, 429 `daily_limit_reached`, 503 `ai_unavailable` (nothing saved) |
+| POST /conversations/{id}/messages | Asks a question (`{"content": "..."}`, up to 2,000 characters) and returns the answer with its citations | 201 | 404, 409 `embedded_with_fake_ai` or `embedding_model_changed` (retry the document first), 422, 429 `daily_limit_reached`, 503 `ai_unavailable` (nothing saved) |
 | DELETE /conversations/{id} | Deletes a conversation and its messages | 204 | 404 |
 | DELETE /documents/{id} | Deletes the file, the document and its pages, in any status | 204 | 404, 502 `storage_error` (the document is kept, so you can retry) |
 | GET /usage | Your questions today: `questions_used_today`, `questions_per_day` and `resets_at` (the next midnight UTC) | 200 | 401 |
@@ -221,6 +221,21 @@ docker compose run --rm quality models                                          
 - `--retrieval-only` makes no chat requests. It stores the similarity of every chunk to each question and prints, for cut offs from 0.20 to 0.50, how many answerable questions keep an expected section and how many not found questions still have a chunk above the cut off.
 - Results, including the answers, are saved to `quality/results/<timestamp>-<set>.json`, which is not committed. Runs worth keeping get one line in `quality/RESULTS.md`.
 
+## Changing the embedding model
+
+Each document records the embedding id that embedded its chunks: the model (`AI_EMBEDDING_MODEL`) and the prefixes it was given (`AI_EMBEDDING_PREFIX`), since vectors from different models or prefixes can't be compared. A question is never searched against vectors from another id: the API answers 409 `embedding_model_changed`, with no AI request and nothing counted, and the document shows `needs_reembedding` (in the library: "Needs preparing again", with **Try again**). Retrying it embeds every chunk again with the current model; a document embedded even partly by another model is always embedded again in full. Documents embedded before the model was recorded are marked `unrecorded` and need the same retry. The app logs a warning at startup with how many documents need it.
+
+To embed them all at once:
+
+```sh
+docker compose exec api python -m app.cli.reembed         # lists them and the requests it would use, then asks
+docker compose exec api python -m app.cli.reembed --yes   # without asking
+```
+
+It uses one embedding request per `EMBEDDING_BATCH_SIZE` chunks of each document, from the free daily allowance, and stops at the first document the AI can't embed.
+
+A model OpenRouter has retired (HTTP 410) or doesn't know (404) is logged as an ERROR naming the model and the setting to change, and isn't tried a second time. Documents still fail with `ai_unavailable`, so they can be retried once the setting is fixed. The current default is `nvidia/nemotron-3.5-embed-1b:free` (2,048 values, the same text embedding space as the retired Nemotron 3 Embed 1B), sent without prefixes: see `quality/RESULTS.md` for the measurement.
+
 ## Rebuild a document's sections
 
 Documents processed before a change to section detection keep their old sections. To rebuild them from the stored pages, without re-embedding:
@@ -250,7 +265,7 @@ The change takes effect on the user's next request; no new login is needed.
 - Every login or token failure gets the same 401, and an unknown email costs as much time as a wrong password, so the API doesn't reveal which emails have accounts.
 - Failed logins are limited per email and per IP address, and registrations per IP address. The 429 is the same whether or not the email has an account. The counts are kept in memory, which is right for the single worker the app runs; before running several workers or instances they must move to a shared store such as Redis, or each one would allow the full limit.
 - Only the origins in `ALLOWED_ORIGINS` may call the API from a browser (CORS). A production app refuses to start without them, so it never falls back to the local frontend's origin. No wildcard is accepted, and credentials (cookies) are not allowed, since the token travels in the `Authorization` header.
-- The fake AI can't be switched on outside `APP_ENV=development`, and documents it embedded (even partly) are never answered by the real AI, on any path, until they are retried; a retry embeds the whole document again.
+- The fake AI can't be switched on outside `APP_ENV=development`. Documents it embedded, or another embedding model embedded (even partly), are never answered by the real AI, on any path, until they are retried; a retry embeds the whole document again.
 - Admin rights are read from the database on every request, not from the token.
 - All ids are UUIDs, so they cannot be guessed by counting.
 - Every documents query joins on workspace membership, so a document you can't reach is never even loaded. Someone else's document, a missing one and a malformed id all get the same 404.

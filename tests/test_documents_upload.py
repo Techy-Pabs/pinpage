@@ -26,7 +26,7 @@ from tests.pdfs import make_pdf
 MB = 1024 * 1024
 RESPONSE_FIELDS = {
     "id", "title", "original_filename", "size_bytes", "page_count", "status", "stage",
-    "error_code", "error_message", "created_at", "processed_at",
+    "error_code", "error_message", "created_at", "processed_at", "needs_reembedding",
 }
 
 

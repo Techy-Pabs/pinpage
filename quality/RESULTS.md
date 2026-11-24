@@ -8,6 +8,8 @@ One line per quality run we decide to record. Full results of every run are save
 | 2026-11-16 | 8 case comparison, 4 models | - | see notes | nemotron-3-ultra 8 of 8 (median 10.6 s); nemotron-3.5-lightning 8 of 8 (median 11.8 s, one 82 s page answer after a timeout); nemotron-3.5-super-vl 2 of 8 (connection errors, not model failures); gemma-4-31b 0 of 8 (connection errors, then provider 429) |
 | 2026-11-17 | nemotron-3.5-super-vl (retest, alone) | 0.35 | 6 of 6 | Retest after the connection errors of 2026-11-16; median 3.9 s |
 | 2026-11-17 | nemotron-3-ultra, fallbacks lightning then super-vl | 0.35 | 25 of 25 | Full run with the chosen settings; every answer from ultra; median 4.4 s; one connection error, retried |
+| 2026-11-24 | nemotron-3.5-embed-1b (retrieval only), query:/passage: in the text | cut off table | 18 of 18 answerable kept at 0.35, 1 of 2 not found with a chunk above | Right section first for 18 of 18 |
+| 2026-11-24 | nemotron-3.5-embed-1b (retrieval only), no prefix | cut off table | 18 of 18 answerable kept at 0.35, 1 of 2 not found with a chunk above | Right section first for 18 of 18; chose no prefix, kept 0.35 |
 
 ## Milestone 4 results (2026-11-17)
 
@@ -44,3 +46,48 @@ Why not closer to the measurements:
 - **Ultra failed at 1000 before.** In the week before Run B it spent the whole 1,000 token allowance reasoning and returned an empty reply.
 
 So each limit is at least 2.5 times the largest reply seen and at least 1000. They are a ceiling against runaway replies, so that one answer still fits within the 90 second answer deadline (`ANSWER_TIME_LIMIT_SECONDS`), not a target. A reply that reaches its limit is trimmed after its last valid marker, or gives 503 `ai_unavailable` if nothing is cited.
+
+## Embedding model switch (2026-11-24)
+
+`nvidia/nemotron-3-embed-1b:free` was retired on OpenRouter (every embedding request returns HTTP 410). Its replacement, `nvidia/nemotron-3.5-embed-1b:free`, returns 2,048 values (checked with one real request), and NVIDIA's model card says it "shares the same text embedding space as Nemotron-3-Embed-1B". Every document is still embedded again, since documents now record the embedding model.
+
+The card applies the `query:` and `passage:` prefixes through a chat template or an `input_type` field, neither of which OpenRouter's `/embeddings` can send, so both ways were measured with the retrieval-only run (`20261124-083430` with the prefixes written into the text, `20261124-083452` with none), 4 embedding requests each.
+
+**Ranking:**
+
+| | `query: ` / `passage: ` in the text | No prefix |
+| --- | --- | --- |
+| Right section ranked first | 18 of 18 | 18 of 18 |
+| Right section in the top 3 / top 6 | 18 of 18 / 18 of 18 | 18 of 18 / 18 of 18 |
+| Median lead of the right section over the best wrong one | +0.209 | +0.211 |
+
+**Separation** (18 answerable questions, 2 not found: `car-loan`, `gym`):
+
+| | Text prefixes | No prefix |
+| --- | --- | --- |
+| Lowest answerable score (`transport`) | 0.369 | 0.393 |
+| Second lowest answerable (`salary-date`) | 0.410 | 0.412 |
+| Median answerable score | 0.494 | 0.501 |
+| Highest not found score (`car-loan`) | 0.357 | 0.361 |
+| `gym` | 0.290 | 0.296 |
+| Lowest answerable minus highest not found | +0.012 | +0.032 |
+
+**Cut off table** (answerable cases that keep an expected section / not found cases with a chunk at or above the cut off):
+
+| Cut off | Text prefixes | No prefix |
+| --- | --- | --- |
+| 0.35 | 18 of 18 / 1 of 2 | 18 of 18 / 1 of 2 |
+| 0.36 | 18 of 18 / 0 of 2 | 18 of 18 / 1 of 2 |
+| 0.37 | 17 of 18 / 0 of 2 | 18 of 18 / 0 of 2 |
+| 0.38 | 17 of 18 / 0 of 2 | 18 of 18 / 0 of 2 |
+| 0.39 | 17 of 18 / 0 of 2 | 18 of 18 / 0 of 2 |
+| 0.40 | 17 of 18 / 0 of 2 | 17 of 18 / 0 of 2 |
+| 0.42 | 14 of 18 / 0 of 2 | 16 of 18 / 0 of 2 |
+| 0.45 | 12 of 18 / 0 of 2 | 13 of 18 / 0 of 2 |
+
+**Chosen:**
+
+- **No prefix.** It ranks the same as the text prefixes and separates answerable from not found questions better (+0.032 against +0.012), with a clean band of 0.37 to 0.39 rather than the single point 0.36.
+- **`RETRIEVAL_MIN_SIMILARITY` stays at 0.35.** 0.37 would keep all 18 answerable questions and give the not found ones no excerpts, but that rests on only two not found questions and a margin of 0.009 over `car-loan`. A wrong refusal costs more than one extra chat request (at 0.35 `car-loan` reaches the model, which answers with the not found message), so the cut off keeps favouring recall, as in Milestone 4: 0.35 leaves 0.043 between it and the weakest answerable question.
+- **Before the cut off is revisited, the set needs more not found cases.** Two are too few to choose a cut off that excludes them.
+

@@ -171,9 +171,22 @@ def _prepared_exists(session_factory: sessionmaker, document_id: uuid.UUID) -> b
 def _embed_missing(session_factory: sessionmaker, ai: AIClient, document_id: uuid.UUID, title: str) -> bool:
     """Stage 3: embed every chunk still without an embedding, a batch at a
     time, saving each batch. False if the document was deleted meanwhile.
-    Raises AIServiceError if a batch can't be embedded. A batch embedded by
-    a fake AI marks the document embedded_with_fake_ai."""
+    Raises AIServiceError if a batch can't be embedded.
+
+    Each batch records the AI's embedding id on the document. A document
+    embedded (even partly) by another model or the fake AI first loses
+    every embedding, so vectors from two models never mix."""
     batch_size = settings.embedding_batch_size
+    with session_factory() as db, db.begin():
+        document = _lock_if_processing(db, document_id)
+        if document is None:
+            return False
+        if document.embedding_model is not None and document.embedding_model != ai.embedding_id:
+            logger.info(
+                "Document %s was embedded by %s: embedding it again with %s",
+                document_id, document.embedding_model, ai.embedding_id,
+            )
+            forget_embeddings(db, document)
     while True:
         with session_factory() as db:
             batch = db.execute(
@@ -204,9 +217,8 @@ def _embed_missing(session_factory: sessionmaker, ai: AIClient, document_id: uui
                 update(DocumentChunk),
                 [{"id": chunk_id, "embedding": vector} for (chunk_id, *_), vector in zip(batch, vectors)],
             )
-            if ai.is_fake:
-                # Saved with the batch: the real AI must never use these vectors
-                document.embedded_with_fake_ai = True
+            # Saved with the batch: vectors are only ever searched with the same model's
+            document.embedding_model = ai.embedding_id
 
 
 def _finish_ready(session_factory: sessionmaker, document_id: uuid.UUID) -> None:
@@ -314,21 +326,44 @@ def process_document(
 
 # --- At startup ------------------------------------------------------------------------------
 
-def forget_fake_embeddings(db: Session, document: Document) -> None:
+def forget_embeddings(db: Session, document: Document) -> None:
     """Every chunk loses its embedding, so stage 3 embeds them all again,
-    and the fake AI mark is cleared. In the caller's transaction."""
+    and the recorded embedding model is cleared. In the caller's transaction."""
     db.execute(update(DocumentChunk).where(DocumentChunk.document_id == document.id).values(embedding=None))
-    document.embedded_with_fake_ai = False
+    document.embedding_model = None
+
+
+def is_stale(document: Document, ai: AIClient) -> bool:
+    """True if this ready document was embedded by something other than ai,
+    so ai can't search it: it needs preparing again. The fake AI may search
+    anything (its answers are fake anyway)."""
+    return (
+        document.status == STATUS_READY
+        and not ai.is_fake
+        and document.embedding_model is not None
+        and document.embedding_model != ai.embedding_id
+    )
+
+
+def count_stale_documents(session_factory: sessionmaker, ai: AIClient) -> int:
+    """Ready documents ai can't search until they are embedded again."""
+    if ai.is_fake:
+        return 0
+    with session_factory() as db:
+        return db.scalar(
+            select(func.count()).select_from(Document).where(
+                Document.status == STATUS_READY,
+                Document.embedding_model.is_not(None),
+                Document.embedding_model != ai.embedding_id,
+            )
+        ) or 0
 
 
 def restart_processing(db: Session, document: Document) -> None:
     """A retry: the document is processing again, from its first unfinished
-    stage. A document marked embedded_with_fake_ai, even partly (a fake run
-    that failed with ai_unavailable), first loses every embedding and the
-    mark, so the whole document is embedded again by whichever AI processes
-    it. In the caller's transaction."""
-    if document.embedded_with_fake_ai:
-        forget_fake_embeddings(db, document)
+    stage. If its embeddings came from another model (or the fake AI), even
+    partly, stage 3 clears them all first and embeds the whole document
+    again. In the caller's transaction."""
     document.status = STATUS_PROCESSING
     document.stage = STAGE_EXTRACTING  # moves on at once past the stages already done
     document.error_code = None

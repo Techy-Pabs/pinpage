@@ -512,8 +512,8 @@ def test_question_embeddings_are_cached_per_model_and_reused_by_later_runs(proje
     run_quality(only="annual-new", retrieval_only=True)
 
     cache = json.loads(cache_file(project).read_text())
-    assert list(cache) == [settings.ai_embedding_model]
-    assert cache[settings.ai_embedding_model][annual] == fake_ai.vector_for(annual)
+    assert list(cache) == [fake_ai.embedding_id]  # keyed by the embedding id: model and prefixes
+    assert cache[fake_ai.embedding_id][annual] == fake_ai.vector_for(annual)
 
     # Later runs (for example one per --chat-model) count and spend only
     # the questions not cached yet
@@ -530,13 +530,15 @@ def test_question_embeddings_are_cached_per_model_and_reused_by_later_runs(proje
     assert fake_ai.embed_calls == [] and results["requests"]["embedding"] == 0
     assert results["similarities"]["carry-over"]  # scored from the cached vector
 
-    # Another embedding model gets its own entries, and the first model's stay
-    fake_ai.embedding_model = "other/embedder"
+    # Another embedding model starts again: the first model's vectors are
+    # dropped, since they can't be compared with the new model's documents
+    first = fake_ai.embedding_id
+    fake_ai.embedding_id = "other/embedder"
     run_quality(only="annual-new", retrieval_only=True)
     assert query_batches(fake_ai) == [[annual]]
     cache = json.loads(cache_file(project).read_text())
-    assert set(cache) == {settings.ai_embedding_model, "other/embedder"}
-    assert set(cache[settings.ai_embedding_model]) == {annual, carry}
+    assert set(cache) == {"other/embedder"} and first not in cache
+    assert set(cache["other/embedder"]) == {annual}
 
 
 def test_follow_up_rewrites_are_cached_too(project, run_quality, fake_ai):
@@ -544,7 +546,7 @@ def test_follow_up_rewrites_are_cached_too(project, run_quality, fake_ai):
 
     run_quality(only="follow-up")
 
-    cached = json.loads(cache_file(project).read_text())[settings.ai_embedding_model]
+    cached = json.loads(cache_file(project).read_text())[fake_ai.embedding_id]
     assert set(cached) == {"How long is maternity leave?", "How long is paternity leave?"}
 
 
@@ -564,3 +566,22 @@ def test_cached_vectors_of_the_wrong_size_are_not_used(tmp_path):
 
     assert runner.load_embedding_cache(path, "m", 4) == {"good": [1.0, 0, 0, 0]}
     assert runner.load_embedding_cache(tmp_path / "missing.json", "m", 4) == {}
+
+
+def test_a_quality_document_from_another_embedding_model_is_embedded_again_first(project, run_quality, fake_ai, session_factory):
+    # As the real AI: the fake one may search any document
+    fake_ai.is_fake = False
+    fake_ai.embedding_id = "test/old-embedder"
+    run_quality(only="annual-new", retrieval_only=True)
+
+    fake_ai.embedding_id = "test/new-embedder"
+    fake_ai.embed_calls.clear()
+    code, printed, results = run_quality(only="annual-new", retrieval_only=True)
+
+    assert code == runner.OK
+    # Its chunks are counted and embedded again, and so are the questions: the old vectors were dropped
+    assert "to embed demo documents, 1 to embed the questions)" in printed[1]
+    assert any(call["mode"] == "document" for call in fake_ai.embed_calls)
+    assert results["similarities"]["annual-new"]
+    with session_factory() as db:
+        assert set(db.scalars(select(Document.embedding_model))) == {"test/new-embedder"}

@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.models import Document, DocumentChunk, DocumentPage, DocumentSection, WorkspaceMember
 from app.models.conversation import OUTCOME_ANSWERED, OUTCOME_NOT_FOUND
-from app.services.ai import AIClient, AIServiceError, ChatMessage, answer_deadline
+from app.services.ai import FAKE_EMBEDDING_ID, AIClient, AIServiceError, ChatMessage, answer_deadline
 from app.services.citations import cite, trim_at_last_marker, trim_to_cited_lines
 from app.services.prompts import (
     NOT_FOUND_MESSAGE,
@@ -34,17 +34,23 @@ from app.services.requests import (
     SectionInfo,
     parse_request,
 )
-from app.services.processing import MIN_CHARS_PER_PAGE
+from app.services.processing import MIN_CHARS_PER_PAGE, is_stale
 from app.services.retrieval import RetrievedChunk, similar_chunks
 from app.services.sections import KIND_BODY
 
 logger = logging.getLogger(__name__)
 
 
-class EmbeddedWithFakeAI(Exception):
-    """The document's vectors came from the local fake AI (AI_PROVIDER=fake),
-    and the real AI is in use: searching them would return meaningless
-    excerpts. Raised before any AI request; the document must be retried."""
+class EmbeddingMismatch(Exception):
+    """The document's vectors came from another embedding model, or from the
+    local fake AI (fake=True): searching them with this AI's query vectors
+    would return meaningless excerpts. Raised before any AI request; the
+    document must be retried, which embeds it again."""
+
+    def __init__(self, document_id: str, embedded_by: str):
+        super().__init__(document_id)
+        self.embedded_by = embedded_by
+        self.fake = embedded_by == FAKE_EMBEDDING_ID
 
 
 @dataclass
@@ -377,7 +383,7 @@ def answer_message(
     """The answer to one question about a ready document, in whichever mode
     it asks for. follow_up: the conversation already has an answered
     question. Raises AIServiceError if the AI can't answer, and
-    EmbeddedWithFakeAI, before any AI request, if the document was embedded
+    EmbeddingMismatch, before any AI request, if the document was embedded
     by the fake AI and ai is a real one (every caller is refused).
 
     Used by the ask route and by the quality check, which calls it directly
@@ -388,8 +394,8 @@ def answer_message(
     part) shares one deadline, ANSWER_TIME_LIMIT_SECONDS: past it, the
     next AI request raises AnswerTimeUp, an AIServiceError (503). An
     answer that repeats the prompt's rules is replaced (see leak_check)."""
-    if document.embedded_with_fake_ai and not ai.is_fake:
-        raise EmbeddedWithFakeAI(str(document.id))
+    if is_stale(document, ai):
+        raise EmbeddingMismatch(str(document.id), document.embedding_model or "")
     with answer_deadline(settings.answer_time_limit_seconds):
         answer = _answer_message(db, ai, user_id, document, history, question, follow_up)
     if repeats_prompt(answer.content):

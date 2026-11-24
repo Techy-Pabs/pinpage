@@ -14,7 +14,7 @@ from app.models.document import RETRYABLE_CODES, STAGE_EXTRACTING, STATUS_FAILED
 from app.schemas.document import DocumentResponse, FileLinkResponse, PageResponse, SectionResponse
 from app.services import documents as docs
 from app.services.ai import AIClient
-from app.services.processing import process_document, restart_processing
+from app.services.processing import is_stale, process_document, restart_processing
 from app.services.storage import UNAVAILABLE_MESSAGE, Storage, StorageError, document_key
 from app.services.uploads import Upload, UploadInvalid, UploadTooLarge, read_upload
 from app.services.workspaces import get_personal_workspace
@@ -241,10 +241,16 @@ def upload_document(
 
     # Step 6: runs after the response is sent, with its own sessions
     background_tasks.add_task(process_document, document.id, storage, ai, session_factory)
-    return document
+    return respond(document, ai)
 
 
 # --- The library ------------------------------------------------------------------------
+
+def respond(document: Document, ai: AIClient) -> DocumentResponse:
+    """The document as the API shows it, with whether it needs preparing
+    again before the AI in use can answer questions about it."""
+    return DocumentResponse.model_validate(document).model_copy(update={"needs_reembedding": is_stale(document, ai)})
+
 
 def visible_document(
     document_id: str,
@@ -267,17 +273,21 @@ def visible_document(
 
 
 @router.get("", response_model=list[DocumentResponse], summary="List your documents")
-def list_documents(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Every document in your workspace, newest first, in any status."""
-    return docs.list_visible_documents(db, current_user.id)
+def list_documents(
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db), ai: AIClient = Depends(get_ai)
+):
+    """Every document in your workspace, newest first, in any status.
+    needs_reembedding: ready, but embedded by another model (or the local
+    test AI); retry it before asking questions."""
+    return [respond(document, ai) for document in docs.list_visible_documents(db, current_user.id)]
 
 
 @router.get("/{document_id}", response_model=DocumentResponse, summary="Get one document")
-def get_document(document: Document = Depends(visible_document)):
+def get_document(document: Document = Depends(visible_document), ai: AIClient = Depends(get_ai)):
     """One document with its status. Check this after uploading until the
     status is ready or failed; a failed document has an error_code and a
     message to show."""
-    return document
+    return respond(document, ai)
 
 
 @router.get("/{document_id}/pages/{page_number}", response_model=PageResponse, summary="Read one page")
@@ -333,17 +343,17 @@ def retry_document(
     """Restarts processing for a document that failed with interrupted or
     ai_unavailable, from the first unfinished stage: a document whose
     embeddings failed only redoes the embeddings. A ready document embedded
-    by the local fake AI (AI_PROVIDER=fake) can also be retried once the real
-    AI is in use. Retrying any document marked as embedded by the fake AI,
-    even partly, redoes all its embeddings. Any other status or code
+    by another embedding model, or by the local fake AI once the real AI is
+    in use (needs_reembedding), can also be retried: all its embeddings are
+    redone. A document embedded even partly by another model always has
+    all its embeddings redone. Any other status or code
     gets 409 retry_not_allowed, because the same file would fail the same
     way. Answers 202 with status processing; check GET /documents/{id}."""
     # The workspace lock first, as in upload: the retried document counts
     # toward the limit again, and two requests must not both pass the check
     db.execute(select(Workspace.id).where(Workspace.id == document.workspace_id).with_for_update())
     db.refresh(document, with_for_update=True)  # read its status again, locked
-    fake_ready = document.status == STATUS_READY and document.embedded_with_fake_ai and not ai.is_fake
-    if fake_ready:
+    if is_stale(document, ai):
         pass  # already counted toward the limit, as a ready document
     elif document.status != STATUS_FAILED or document.error_code not in RETRYABLE_CODES:
         raise retry_not_allowed()
@@ -355,7 +365,7 @@ def retry_document(
     db.refresh(document)
 
     background_tasks.add_task(process_document, document.id, storage, ai, session_factory)
-    return document
+    return respond(document, ai)
 
 
 @router.get("/{document_id}/file", response_model=FileLinkResponse, summary="Get a link to the original PDF")

@@ -51,7 +51,14 @@ from app.services import documents as docs
 from app.services import modes
 from app.services.ai import AIClient, AIServiceError, ChatMessage, ChatReply, DailyLimitReached, EmbeddingMode
 from app.services.citations import strip_markers
-from app.services.processing import ProcessingFailed, extract_pages, prepare, process_document, restart_processing
+from app.services.processing import (
+    ProcessingFailed,
+    extract_pages,
+    is_stale,
+    prepare,
+    process_document,
+    restart_processing,
+)
 from app.services.quality import (
     Case,
     CaseOutcome,
@@ -98,6 +105,7 @@ class RecordingAI(AIClient):
     def __init__(self, inner: AIClient):
         self.inner = inner
         self.is_fake = inner.is_fake  # answering refuses fake-embedded documents to a real AI
+        self.embedding_id = inner.embedding_id  # recorded on the documents it embeds
         self.query_vectors: dict[str, list[float]] = {}
         self.replies: list[dict] = []
         self.chat_requests = 0
@@ -160,9 +168,12 @@ def ready_document(
     session_factory: sessionmaker, storage: Storage, ai: AIClient, user_id: uuid.UUID,
     qdoc: QualityDocument, data: bytes,
 ) -> Document:
-    """The document, uploaded and processed if it isn't there yet. Raises RunRefused."""
+    """The document, uploaded and processed if it isn't there yet, or embedded
+    again if another embedding model embedded it. Raises RunRefused."""
     document = existing_document(session_factory, user_id, data)
-    if document is not None and document.status == STATUS_FAILED and document.error_code in RETRYABLE_CODES:
+    if document is not None and (
+        is_stale(document, ai) or (document.status == STATUS_FAILED and document.error_code in RETRYABLE_CODES)
+    ):
         with session_factory() as db, db.begin():
             restart_processing(db, db.get(Document, document.id))  # resume, as a retry does
         process_document(document.id, storage, ai, session_factory)
@@ -192,7 +203,8 @@ EMBEDDING_CACHE = "question-embeddings.json"
 
 
 def load_embedding_cache(path: Path, model: str, dimensions: int) -> dict[str, list[float]]:
-    """{question text: vector} cached for this embedding model. A missing or
+    """{question text: vector} cached for this embedding id (the model and its
+    prefixes). A missing or
     unreadable file is an empty cache; vectors of the wrong size are left out."""
     try:
         cached = json.loads(path.read_text(encoding="utf-8")).get(model, {})
@@ -207,18 +219,17 @@ def load_embedding_cache(path: Path, model: str, dimensions: int) -> dict[str, l
 
 
 def save_embedding_cache(path: Path, model: str, vectors: dict[str, list[float]]) -> None:
-    """Adds vectors to this model's part of the cache, keeping other models'."""
+    """Adds vectors to this embedding id's part of the cache. Other ids'
+    vectors are dropped: they can't be used with this model's documents."""
     try:
         everything = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(everything, dict):
             everything = {}
     except (OSError, ValueError):
         everything = {}
-    if not isinstance(everything.get(model), dict):
-        everything[model] = {}
-    everything[model].update(vectors)
+    kept = everything.get(model) if isinstance(everything.get(model), dict) else {}
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(everything), encoding="utf-8")
+    path.write_text(json.dumps({model: {**kept, **vectors}}), encoding="utf-8")
 
 
 def question_texts(cases: list[Case]) -> list[str]:
@@ -285,8 +296,8 @@ def run_case(session_factory: sessionmaker, ai: RecordingAI, user_id: uuid.UUID,
                 answer = modes.answer_message(db, ai, user_id, document, history, turn, follow_up)
         except DailyLimitReached:
             raise
-        except modes.EmbeddedWithFakeAI:
-            outcome = CaseOutcome(error="embedded_with_fake_ai")  # retry the document with the real AI
+        except modes.EmbeddingMismatch:
+            outcome = CaseOutcome(error="embedding_model_changed")  # ready_document re-embeds it first
             break
         except AIServiceError:
             outcome = CaseOutcome(error="ai_unavailable")
@@ -350,7 +361,7 @@ def run(
 
     recording = RecordingAI(ai)
     cache_path = root / "quality" / "results" / EMBEDDING_CACHE
-    embedding_model = getattr(ai, "embedding_model", None) or settings.ai_embedding_model
+    embedding_model = ai.embedding_id  # the model and its prefixes: what the vectors depend on
     cached = load_embedding_cache(cache_path, embedding_model, settings.embedding_dimensions)
     recording.query_vectors.update(cached)
     out(f"Database: {database_label()}")
@@ -363,7 +374,7 @@ def run(
             qdoc = quality_set.documents[key]
             files[key] = (root / qdoc.file).read_bytes()
             existing = existing_document(session_factory, user_id, files[key])
-            if existing is None or existing.status != STATUS_READY:
+            if existing is None or existing.status != STATUS_READY or is_stale(existing, ai):
                 uploads += embedding_requests_for(files[key], qdoc.title)
     except (OSError, RunRefused) as error:
         out(f"Can't run: {error}")
@@ -383,6 +394,7 @@ def run(
         "settings": {
             "chat_models": getattr(ai, "chat_models", None),
             "embedding_model": getattr(ai, "embedding_model", None),
+            "embedding_id": ai.embedding_id,
             "retrieval_min_similarity": settings.retrieval_min_similarity,
             "retrieval_top_k": settings.retrieval_top_k,
             "max_tokens": {
