@@ -388,3 +388,10 @@ export function askQuestion(conversationId: string, content: string, signal?: Ab
     signal,
   });
 }
+
+/** GET /documents/{id}/file: a signed link to the original PDF in storage. */
+export type FileLink = { url: string; expires_in: number };
+
+export function getFileLink(documentId: string, signal?: AbortSignal): Promise<FileLink> {
+  return request<FileLink>("GET", `/documents/${encodeURIComponent(documentId)}/file`, { signal });
+}

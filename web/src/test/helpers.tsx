@@ -17,10 +17,11 @@ export function mockFetch(...responses: Array<{ status: number; body?: unknown; 
   return fetchMock;
 }
 
-type MockResponse = { status: number; body?: unknown; headers?: Record<string, string> };
+type MockResponse = { status: number; body?: unknown; raw?: BodyInit; headers?: Record<string, string> };
 type Handler = MockResponse | MockResponse[] | ((request: { url: string; init: RequestInit }) => MockResponse | Promise<MockResponse>);
 
 function toResponse(mock: MockResponse): Response {
+  if (mock.raw !== undefined) return new Response(mock.raw, { status: mock.status, headers: mock.headers });
   return new Response(mock.status === 204 || mock.body === undefined ? null : JSON.stringify(mock.body), {
     status: mock.status,
     headers: { "Content-Type": "application/json", ...(mock.headers ?? {}) },

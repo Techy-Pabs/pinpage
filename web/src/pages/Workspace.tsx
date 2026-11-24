@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { suggestions, summariseRequest, waitLabel } from "../answer";
 import {
@@ -20,10 +20,12 @@ import {
 } from "../api";
 import { AnswerSheet, RULED, type Entry } from "../components/AnswerSheet";
 import { Composer } from "../components/Composer";
+import { PdfViewer, type ViewerTarget } from "../components/PdfViewer";
 import { SectionRail } from "../components/SectionRail";
 import { AlertIcon } from "../components/TextField";
 import { TopBar } from "../components/TopBar";
 import { formatTime } from "../format";
+import { useMediaQuery, WIDE } from "../useMediaQuery";
 
 const NEW = "new";
 
@@ -82,6 +84,15 @@ export function WorkspacePage() {
   const [openMark, setOpenMark] = useState<{ key: string; citation: Citation } | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const [railOpen, setRailOpen] = useState(false);
+  // The PDF viewer: what to open, which page is showing, and (on a phone) the tabs
+  const wide = useMediaQuery(WIDE);
+  const [tab, setTab] = useState<"answers" | "page">("answers");
+  const [target, setTarget] = useState<ViewerTarget | null>(null);
+  const [viewerPage, setViewerPage] = useState<number | null>(null);
+  const [pdfWanted, setPdfWanted] = useState(false);
+  const [focusComposer, setFocusComposer] = useState(0);
+  const targetId = useRef(0);
+  const viewer = useRef<HTMLDivElement>(null);
 
   const askController = useRef<AbortController | null>(null);
   const createdHere = useRef<string | null>(null);
@@ -277,7 +288,37 @@ export function WorkspacePage() {
 
   function fill(text: string) {
     setQuestion(text);
-    composer.current?.focus();
+    setTab("answers");
+    setFocusComposer((n) => n + 1); // after the Answers tab is showing
+  }
+
+  useEffect(() => {
+    if (focusComposer) composer.current?.focus();
+  }, [focusComposer]);
+
+  /** A margin mark: open its first page in the viewer and mark the passage. */
+  function openPage(key: string, citation: Citation) {
+    setOpenMark({ key, citation });
+    setTarget({ page: citation.page_start, snippet: citation.snippet, id: ++targetId.current });
+    setPdfWanted(true);
+    if (!wide) {
+      setTab("page");
+      return;
+    }
+    // On a medium screen the viewer sits below the sheet: bring it into view
+    const box = viewer.current?.getBoundingClientRect();
+    if (box && (box.top > window.innerHeight || box.bottom < 0)) {
+      viewer.current?.scrollIntoView?.({ block: "start", behavior: "smooth" });
+    }
+  }
+
+  function onTabKey(event: KeyboardEvent<HTMLButtonElement>) {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight" && event.key !== "Home" && event.key !== "End") return;
+    event.preventDefault();
+    const next = event.key === "Home" ? "answers" : event.key === "End" ? "page" : tab === "answers" ? "page" : "answers";
+    setTab(next);
+    if (next === "page") setPdfWanted(true);
+    window.document.getElementById(`tab-${next}`)?.focus();
   }
 
   // --- The page -------------------------------------------------------------------------------------
@@ -305,6 +346,32 @@ export function WorkspacePage() {
       <p aria-live="polite" className="sr-only">
         {announcement}
       </p>
+
+      {!wide && !pageError && document && (
+        <div role="tablist" aria-label="Answers or page" className="flex border-b border-rule bg-sheet">
+          {(["answers", "page"] as const).map((name) => (
+            <button
+              key={name}
+              id={`tab-${name}`}
+              type="button"
+              role="tab"
+              aria-selected={tab === name}
+              aria-controls={`panel-${name}`}
+              tabIndex={tab === name ? 0 : -1}
+              onKeyDown={onTabKey}
+              onClick={() => {
+                setTab(name);
+                if (name === "page") setPdfWanted(true);
+              }}
+              className={`h-11 flex-1 border-b-2 text-body font-medium ${
+                tab === name ? "border-ballpoint text-ballpoint" : "border-transparent text-ink-muted hover:text-ink"
+              }`}
+            >
+              {name === "answers" ? "Answers" : viewerPage && pdfWanted ? `Page ${viewerPage}` : "Page"}
+            </button>
+          ))}
+        </div>
+      )}
 
       {pageError && (
         <main className="mx-auto flex max-w-[45rem] flex-col items-start gap-3 px-4 py-10">
@@ -342,15 +409,19 @@ export function WorkspacePage() {
             }}
             onNewConversation={() => openConversation(NEW)}
             onOpenConversation={openConversation}
-            className={`w-full rounded-sheet bg-sheet p-5 shadow-panel md:sticky md:top-5 md:flex md:max-h-[calc(100dvh-6rem)] md:w-[264px] md:shrink-0 md:overflow-y-auto ${
+            // Sticky only once the rail, sheet and viewer fit side by side; below that the viewer wraps under them
+            className={`w-full rounded-sheet bg-sheet p-5 shadow-panel md:flex md:w-[264px] md:shrink-0 min-[1340px]:sticky min-[1340px]:top-5 min-[1340px]:max-h-[calc(100dvh-6rem)] min-[1340px]:overflow-y-auto ${
               railOpen ? "flex" : "hidden"
             }`}
           />
 
           <main
             aria-label="Answer sheet"
-            className="min-w-0 flex-[999_1_560px] rounded-sheet bg-sheet py-2 pr-4 shadow-sheet md:pr-8"
+            className={`min-w-0 flex-[999_1_560px] rounded-sheet bg-sheet py-2 pr-4 shadow-sheet md:pr-8 ${
+              !wide && tab !== "answers" ? "hidden" : ""
+            }`}
           >
+            <div {...(wide ? {} : { id: "panel-answers", role: "tabpanel", "aria-labelledby": "tab-answers" })}>
             {loadingConversation && entries.length === 0 && (
               <p role="status" className="py-8 pl-[70px] text-body text-ink-muted md:pl-[112px]">
                 Opening the conversation…
@@ -390,7 +461,7 @@ export function WorkspacePage() {
             <AnswerSheet
               entries={entries}
               openMark={openMark?.key ?? null}
-              onOpenMark={(key, citation) => setOpenMark({ key, citation })}
+              onOpenMark={openPage}
               onAskAgain={(text, key) => ask(text, key)}
               asking={asking}
             />
@@ -422,7 +493,27 @@ export function WorkspacePage() {
                 usage={usage}
               />
             </div>
+            </div>
           </main>
+
+          {document.status === "ready" && (
+            <div
+              ref={viewer}
+              className={`min-w-0 flex-[1_1_420px] md:max-w-[520px] min-[1340px]:sticky min-[1340px]:top-5 ${
+                !wide && tab !== "page" ? "hidden" : ""
+              }`}
+            >
+              <PdfViewer
+                documentId={documentId}
+                pageCount={document.page_count ?? 1}
+                load={wide || pdfWanted}
+                target={target}
+                onPageChange={setViewerPage}
+                onAskAboutPage={(page) => fill(`What does page ${page} say?`)}
+                panelProps={wide ? undefined : { id: "panel-page", role: "tabpanel", "aria-labelledby": "tab-page" }}
+              />
+            </div>
+          )}
         </div>
       )}
     </div>

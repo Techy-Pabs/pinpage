@@ -137,3 +137,50 @@
     font-variant-numeric: tabular-nums;
   }
 }
+
+@layer components {
+  /* The page number as boxed digit cells (24 x 30, 1 px ink): one real input,
+     each digit 1ch wide and spaced to fill its cell. The cells are drawn as
+     backgrounds sized to exactly --cells cells, so nothing shows past the last */
+  .digit-cells {
+    --cell-pad: calc((24px - 1ch) / 2);
+    --cells-width: calc(var(--cells) * 24px + 1px);
+    box-sizing: border-box;
+    width: calc(var(--cells-width) + var(--cell-pad));
+    height: 30px;
+    padding: 0 0 0 var(--cell-pad);
+    border: 0;
+    background-color: transparent;
+    background-image:
+      repeating-linear-gradient(to right, var(--color-ink) 0 1px, transparent 1px 24px),
+      linear-gradient(var(--color-ink), var(--color-ink)),
+      linear-gradient(var(--color-ink), var(--color-ink)),
+      linear-gradient(var(--color-sheet), var(--color-sheet));
+    background-size:
+      var(--cells-width) 100%,
+      var(--cells-width) 1px,
+      var(--cells-width) 1px,
+      var(--cells-width) 100%;
+    background-position: 0 0, 0 0, 0 100%, 0 0;
+    background-repeat: no-repeat;
+    color: var(--color-ink);
+    font-size: 1rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: calc(24px - 1ch);
+    caret-color: var(--color-ballpoint);
+  }
+
+  /* The cited passage on a PDF page: a wash under the text-layer spans that
+     hold the snippet. Multiplied, so the page's own text shows through. */
+  .pin-passage {
+    background-color: var(--color-examiner-tint);
+  }
+
+  /* The text layer is its own stacking context: it is the layer, not each
+     span, that multiplies onto the page, so the page's text shows through */
+  .react-pdf__Page__textContent:has(.pin-passage) {
+    mix-blend-mode: multiply;
+  }
+}
+

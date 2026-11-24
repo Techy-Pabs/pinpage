@@ -1,9 +1,10 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Citation, Conversation, Message, PinpageDocument, Section } from "../api";
 import { formatTime } from "../format";
 import { errorBody, mockApi, renderApp, USAGE } from "../test/helpers";
+import { setPdfPages } from "../test/reactPdfMock";
 
 const DOC = "11111111-1111-4111-8111-111111111111";
 const CONV = "22222222-2222-4222-8222-222222222222";
@@ -91,7 +92,7 @@ async function openWorkspace(path = `/documents/${DOC}`) {
 
 const box = () => screen.getByRole("textbox", { name: "Your question" });
 const usageLine = () => window.document.getElementById("question-usage");
-const askButton = () => screen.getByRole("button", { name: /^Ask/ });
+const askButton = () => screen.getByRole("button", { name: /^(Ask|Asking…)$/ });
 
 async function type(text: string) {
   const user = userEvent.setup();
@@ -466,5 +467,102 @@ describe("conversations", () => {
     expect(reply.signal()?.aborted).toBe(true);
     await waitFor(() => expect(screen.queryByText("How many days of leave?")).toBeNull());
     expect(askButton()).toHaveTextContent("Ask");
+  });
+});
+
+// --- The page viewer in the workspace --------------------------------------------------------------
+
+describe("the page viewer", () => {
+  const FILE_LINK = `GET /documents/${DOC}/file`;
+  const FILE = "GET /bucket/handbook.pdf";
+  const viewerRoutes = {
+    [FILE_LINK]: { status: 200, body: { url: "https://r2.example.com/bucket/handbook.pdf?sig=1", expires_in: 300 } },
+    [FILE]: { status: 200, raw: new TextEncoder().encode("%PDF-1.7 sample") },
+  };
+  const pagesWith = (texts: Record<number, string[]>) =>
+    setPdfPages(Array.from({ length: 24 }, (_, i) => texts[i + 1] ?? [`Page ${i + 1} text.`]));
+
+  function desktop() {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: true, media: query, addEventListener: () => undefined, removeEventListener: () => undefined,
+    }));
+  }
+
+  const tab = (name: RegExp) => screen.getByRole("tab", { name });
+  const pageShown = () => window.document.querySelector(".react-pdf__Page")?.getAttribute("data-page-number");
+
+  it("on a phone, waits for the Page tab, and a mark opens its page there with the passage marked", async () => {
+    pagesWith({ 10: ["4.1 Annual leave", "Full time staff are entitled to 20 working days of paid leave."] });
+    const api = workspaceApi([conversation(CONV, "Leave")], { [CONV]: [question("Leave?"), answer("Staff get 20 days [S1].")] }, viewerRoutes);
+    const user = userEvent.setup();
+    await openWorkspace();
+    await screen.findByText("Staff get 20 days.");
+
+    expect(tab(/^Answers$/)).toHaveAttribute("aria-selected", "true");
+    expect(api.count(FILE_LINK)).toBe(0); // nothing downloaded yet on a phone
+
+    await user.click(screen.getByRole("button", { name: "Open page 10, section 4.1" }));
+
+    expect(tab(/^Page 10$/)).toHaveAttribute("aria-selected", "true");
+    await waitFor(() => expect(pageShown()).toBe("10"));
+    await waitFor(() => expect(screen.getByText(/^Full time staff/)).toHaveClass("pin-passage"));
+    expect(api.count(FILE)).toBe(1);
+  });
+
+  it("opens the first page of a range", async () => {
+    pagesWith({});
+    workspaceApi([conversation(CONV, "Leave")], {
+      [CONV]: [question("Carry over?"), answer("Five days carry over [S1].", { citations: [cite("S1", { page_start: 11, page_end: 12 })] })],
+    }, viewerRoutes);
+    const user = userEvent.setup();
+    await openWorkspace();
+
+    await user.click(await screen.findByRole("button", { name: "Open pages 11 to 12, section 4.1" }));
+
+    await waitFor(() => expect(pageShown()).toBe("11"));
+  });
+
+  it("Ask about this page fills the box without sending, back on the Answers tab", async () => {
+    pagesWith({});
+    const api = workspaceApi([conversation(CONV, "Leave")], { [CONV]: [question("Leave?"), answer("Staff get 20 days [S1].")] }, viewerRoutes);
+    const user = userEvent.setup();
+    await openWorkspace();
+    await user.click(await screen.findByRole("button", { name: "Open page 10, section 4.1" }));
+    await waitFor(() => expect(pageShown()).toBe("10"));
+
+    await user.click(screen.getByRole("button", { name: "Ask about this page" }));
+
+    expect(tab(/^Answers$/)).toHaveAttribute("aria-selected", "true");
+    expect(box()).toHaveValue("What does page 10 say?");
+    await waitFor(() => expect(box()).toHaveFocus());
+    expect(api.count(`POST /conversations/${CONV}/messages`)).toBe(0);
+  });
+
+  it("switches tabs with the arrow keys", async () => {
+    pagesWith({});
+    workspaceApi([conversation(CONV, "Leave")], {}, viewerRoutes);
+    const user = userEvent.setup();
+    await openWorkspace();
+
+    tab(/^Answers$/).focus();
+    await user.keyboard("{ArrowRight}");
+
+    expect(tab(/^Page/)).toHaveAttribute("aria-selected", "true");
+    expect(tab(/^Page/)).toHaveFocus();
+    await user.keyboard("{ArrowLeft}");
+    expect(tab(/^Answers$/)).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("on a wide screen has no tabs, and downloads the PDF when the workspace opens", async () => {
+    desktop();
+    pagesWith({});
+    const api = workspaceApi([conversation(CONV, "Leave")], {}, viewerRoutes);
+
+    await openWorkspace();
+
+    expect(screen.queryByRole("tablist")).toBeNull();
+    await waitFor(() => expect(pageShown()).toBe("1"));
+    expect(api.count(FILE)).toBe(1);
+    expect(screen.getByRole("region", { name: "PDF viewer" })).toBeInTheDocument();
   });
 });

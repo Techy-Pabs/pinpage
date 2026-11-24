@@ -64,7 +64,23 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:5173. It must be that port: it is the API's default `ALLOWED_ORIGINS` (CORS). Register, or sign in, to reach the library: upload a PDF, watch it move through its stages (reading pages, finding sections, preparing for questions), retry a failed one, or delete one. While anything is processing the library checks `GET /documents` every 3 seconds, and stops when nothing is. The upload limits it shows and checks come from `GET /limits`; the server still has the last word. **Open** a ready document to ask it questions: each answer sentence carries its page and section as a mark in the margin, and **Summarise** in the section rail asks for a section's summary. Answers are shown only as plain text, never as HTML (a test fails if `dangerouslySetInnerHTML` appears in `web/src`). The login token is kept in the tab's `sessionStorage`, so closing the tab signs you out; when it expires, the next request returns you to sign in, and then to the page you were on.
+Open http://localhost:5173. It must be that port: it is the API's default `ALLOWED_ORIGINS` (CORS). Register, or sign in, to reach the library: upload a PDF, watch it move through its stages (reading pages, finding sections, preparing for questions), retry a failed one, or delete one. While anything is processing the library checks `GET /documents` every 3 seconds, and stops when nothing is. The upload limits it shows and checks come from `GET /limits`; the server still has the last word. **Open** a ready document to ask it questions: each answer sentence carries its page and section as a mark in the margin, and **Summarise** in the section rail asks for a section's summary. Answers are shown only as plain text, never as HTML (a test fails if `dangerouslySetInnerHTML` appears in `web/src`).
+
+Clicking a margin mark opens the original PDF at that page in the viewer beside the answers (react-pdf, built on Mozilla's pdf.js), with the start of the cited passage bracketed when its text can be found on the page; if it can't, the page opens unmarked. On a phone, the answers and the page are two tabs. The PDF is downloaded once from `GET /documents/{id}/file`'s signed link, straight from R2, so the R2 bucket needs a CORS rule allowing the frontend's origin to read it. In the Cloudflare dashboard (R2, the bucket, Settings, CORS Policy):
+
+```json
+[
+  {
+    "AllowedOrigins": ["http://localhost:5173"],
+    "AllowedMethods": ["GET", "HEAD"],
+    "AllowedHeaders": ["Range"],
+    "ExposeHeaders": ["Content-Length", "Content-Range", "Accept-Ranges"],
+    "MaxAgeSeconds": 3600
+  }
+]
+```
+
+A deployed frontend's bucket lists only its own exact origins instead, never a wildcard or localhost. The login token is kept in the tab's `sessionStorage`, so closing the tab signs you out; when it expires, the next request returns you to sign in, and then to the page you were on.
 
 The look follows [docs/design/DESIGN.md](docs/design/DESIGN.md): its colours and type scale are the only ones in the Tailwind theme (`web/src/theme.css`), and a test fails if a component writes a raw colour instead of a token.
 
