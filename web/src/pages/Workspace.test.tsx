@@ -13,7 +13,7 @@ const OLDER = "33333333-3333-4333-8333-333333333333";
 const document: PinpageDocument = {
   id: DOC, title: "Lantern Hill handbook", original_filename: "Lantern Hill handbook.pdf", size_bytes: 2_000_000,
   page_count: 24, status: "ready", stage: null, error_code: null, error_message: null,
-  created_at: "2026-11-17T09:00:00Z", processed_at: "2026-11-17T09:01:00Z",
+  created_at: "2026-11-17T09:00:00Z", processed_at: "2026-11-17T09:01:00Z", needs_reembedding: false,
 };
 
 const sections: Section[] = [
@@ -564,5 +564,36 @@ describe("the page viewer", () => {
     await waitFor(() => expect(pageShown()).toBe("1"));
     expect(api.count(FILE)).toBe(1);
     expect(screen.getByRole("region", { name: "PDF viewer" })).toBeInTheDocument();
+  });
+});
+
+describe("a document prepared with an earlier model", () => {
+  const STALE = "This document was prepared with an earlier model, so it can't be searched for answers yet. Try again from the library to prepare it again.";
+
+  it("says so when it opens, with a way to the library", async () => {
+    workspaceApi([conversation(CONV, "Leave")], {}, {
+      [`GET /documents/${DOC}`]: { status: 200, body: { ...document, needs_reembedding: true } },
+    });
+
+    await openWorkspace();
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(STALE);
+    expect(within(alert).getByRole("link", { name: "Go to the library" })).toHaveAttribute("href", "/library");
+  });
+
+  it("explains a 409 embedding_model_changed and keeps the question", async () => {
+    workspaceApi([conversation(CONV, "Leave")], {}, {
+      [`POST /conversations/${CONV}/messages`]: {
+        status: 409,
+        body: errorBody("embedding_model_changed", "This document was prepared with an embedding model Pinpage no longer uses."),
+      },
+    });
+    await openWorkspace();
+
+    await type("How many days of leave?");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(STALE);
+    expect(box()).toHaveValue("How many days of leave?");
   });
 });

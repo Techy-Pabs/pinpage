@@ -29,6 +29,10 @@ import { useMediaQuery, WIDE } from "../useMediaQuery";
 
 const NEW = "new";
 
+/** A document prepared with an embedding model Pinpage no longer uses (needs_reembedding). */
+const STALE_MESSAGE =
+  "This document was prepared with an earlier model, so it can't be searched for answers yet. Try again from the library to prepare it again.";
+
 type Notice = { message: string; libraryLink: boolean };
 
 function messageOf(error: unknown): string {
@@ -118,6 +122,9 @@ export function WorkspacePage() {
     getDocument(documentId)
       .then((loaded) => {
         setDocument(loaded);
+        if (loaded.status === "ready" && loaded.needs_reembedding) {
+          setNotice({ message: STALE_MESSAGE, libraryLink: true });
+        }
         if (loaded.status !== "ready") {
           setPageError({ message: "This document isn't ready for questions yet. Check its status in the library.", libraryLink: true });
           return;
@@ -257,6 +264,10 @@ export function WorkspacePage() {
             message: "This document was prepared with the local test AI, so the real AI can't answer from it yet. Retry it from the library to prepare it again.",
             libraryLink: true,
           });
+          return;
+        }
+        if (error.code === "embedding_model_changed") {
+          setNotice({ message: STALE_MESSAGE, libraryLink: true });
           return;
         }
         if (error.code === "document_not_ready") {

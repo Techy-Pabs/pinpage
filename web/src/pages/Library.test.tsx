@@ -20,6 +20,7 @@ function doc(changes: Partial<PinpageDocument> = {}): PinpageDocument {
     error_message: null,
     created_at: "2026-11-17T09:30:00Z",
     processed_at: "2026-11-17T09:31:00Z",
+    needs_reembedding: false,
     ...changes,
   };
 }
@@ -514,4 +515,38 @@ describe("deleting", () => {
 
 it("uses the limits from GET /limits, not numbers of its own", () => {
   expect(LIMITS.max_upload_mb).toBe(20); // the fixture the tests above rely on
+});
+
+describe("a document that needs preparing again", () => {
+  it("says so, and Try again prepares it again", async () => {
+    const stale = doc({ title: "Staff handbook", needs_reembedding: true });
+    const api = mockApi({
+      ...libraryRoutes([stale]),
+      [`POST /documents/${stale.id}/retry`]: {
+        status: 202,
+        body: { ...stale, status: "processing", stage: "extracting", needs_reembedding: false },
+      },
+    });
+    const user = userEvent.setup();
+    await openLibrary();
+
+    const row = within(await waitFor(() => rowOf("Staff handbook")));
+    expect(row.getByText("Needs preparing again")).toHaveClass("text-waiting");
+    expect(row.getByText("It was prepared with an earlier model. Try again to prepare it for questions.")).toBeInTheDocument();
+    expect(row.queryByText("Ready")).toBeNull();
+
+    await user.click(row.getByRole("button", { name: "Try again Staff handbook" }));
+
+    expect(await within(rowOf("Staff handbook")).findByText("Reading pages")).toBeInTheDocument();
+    expect(api.count(`POST /documents/${stale.id}/retry`)).toBe(1);
+  });
+
+  it("isn't offered for a ready document of the current model", async () => {
+    mockApi(libraryRoutes([doc({ title: "Staff handbook" })]));
+    await openLibrary();
+
+    const row = within(await waitFor(() => rowOf("Staff handbook")));
+    expect(row.getByText("Ready")).toBeInTheDocument();
+    expect(row.queryByRole("button", { name: /Try again/ })).toBeNull();
+  });
 });

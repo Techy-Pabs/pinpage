@@ -281,6 +281,8 @@ export type PinpageDocument = {
   error_message: string | null;
   created_at: string;
   processed_at: string | null;
+  /** Ready, but embedded by another embedding model: retry it before asking about it */
+  needs_reembedding: boolean;
 };
 
 /** GET /limits: the server's own settings. */

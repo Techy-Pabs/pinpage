@@ -425,7 +425,9 @@ type DocumentRowProps = {
 };
 
 function DocumentRow({ document, pointedAt, retrying, error, onRetry, onDelete, deleteRef }: DocumentRowProps) {
-  const canRetry = document.status === "failed" && RETRYABLE_CODES.includes(document.error_code ?? "");
+  const canRetry =
+    (document.status === "failed" && RETRYABLE_CODES.includes(document.error_code ?? "")) ||
+    (document.status === "ready" && document.needs_reembedding);
   const detail =
     document.original_filename === `${document.title}.pdf` || document.original_filename === document.title
       ? formatSize(document.size_bytes)

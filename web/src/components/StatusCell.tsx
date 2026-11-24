@@ -26,7 +26,19 @@ export function Waiting({ label }: { label: string }) {
 }
 
 /** Ready (a tick), processing (its stage), or failed (the API's reason). */
+/** A ready document the current AI can't search yet (needs_reembedding). */
+export const NEEDS_PREPARING = "Needs preparing again";
+export const NEEDS_PREPARING_NOTE = "It was prepared with an earlier model. Try again to prepare it for questions.";
+
 export function StatusCell({ document }: { document: PinpageDocument }) {
+  if (document.status === "ready" && document.needs_reembedding) {
+    return (
+      <span className="flex max-w-[18rem] flex-col gap-0.5">
+        <span className="text-body font-medium text-waiting">{NEEDS_PREPARING}</span>
+        <span className="text-small text-ink-muted">{NEEDS_PREPARING_NOTE}</span>
+      </span>
+    );
+  }
   if (document.status === "ready") {
     return (
       <span className="flex items-center gap-1.5 text-body text-ink">
