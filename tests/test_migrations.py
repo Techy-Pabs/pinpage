@@ -29,10 +29,12 @@ SECTION_KIND_REVISION = "0b6d3e9f1a57"
 MESSAGE_MODE_REVISION = "1c8e5a7b3d90"
 FAKE_AI_MARK_REVISION = "5e7a2c9d4b61"
 STAGE_REVISION = "9d4f6b2a8c13"
+EMBEDDING_MODEL_REVISION = "b8e1f3a6c2d7"
 M1_TABLES = {"users", "workspaces", "workspace_members", "documents", "document_pages"}
 RUN_A_TABLES = M1_TABLES | {"document_sections", "document_chunks"}
 CONVERSATION_TABLES = RUN_A_TABLES | {"conversations", "messages"}
-ALL_TABLES = CONVERSATION_TABLES | {"question_usage"}
+USAGE_TABLES = CONVERSATION_TABLES | {"question_usage"}
+ALL_TABLES = USAGE_TABLES | {"document_overviews"}
 MIGRATIONS_DATABASE = f"{DEV_DATABASE_URL.database}_migrations_test"
 assert MIGRATIONS_DATABASE != DEV_DATABASE_URL.database
 
@@ -78,21 +80,25 @@ def test_upgrade_matches_the_models(migrations_engine, alembic_config):
 
 def test_upgrade_downgrade_and_upgrade_again(migrations_engine, alembic_config):
     command.upgrade(alembic_config, "head")
-
-    command.downgrade(alembic_config, "-1")  # undo only the recorded embedding model
     assert tables(migrations_engine) == ALL_TABLES
+
+    command.downgrade(alembic_config, "-1")  # undo only the overviews
+    assert tables(migrations_engine) == USAGE_TABLES
+
+    command.downgrade(alembic_config, "-1")  # then only the recorded embedding model
+    assert tables(migrations_engine) == USAGE_TABLES
 
     command.downgrade(alembic_config, "-1")  # then only the processing stage
-    assert tables(migrations_engine) == ALL_TABLES
+    assert tables(migrations_engine) == USAGE_TABLES
 
     command.downgrade(alembic_config, "-1")  # then only the fake embeddings mark
-    assert tables(migrations_engine) == ALL_TABLES
+    assert tables(migrations_engine) == USAGE_TABLES
 
     command.downgrade(alembic_config, "-1")  # then only the message mode migration
-    assert tables(migrations_engine) == ALL_TABLES
+    assert tables(migrations_engine) == USAGE_TABLES
 
     command.downgrade(alembic_config, "-1")  # then only the section kind migration
-    assert tables(migrations_engine) == ALL_TABLES
+    assert tables(migrations_engine) == USAGE_TABLES
 
     command.downgrade(alembic_config, "-1")  # then only the question usage migration
     assert tables(migrations_engine) == CONVERSATION_TABLES
@@ -347,3 +353,37 @@ def test_the_fake_mark_becomes_the_recorded_embedding_model(migrations_engine, a
     with migrations_engine.connect() as conn:
         marks = dict(conn.execute(text("SELECT title, embedded_with_fake_ai FROM documents")).all())
     assert marks == {"fake": True, "embedded": False, "empty": False}
+
+
+def test_overview_answers_become_section_answers_on_downgrade(migrations_engine, alembic_config):
+    command.upgrade(alembic_config, "head")
+    with migrations_engine.begin() as conn:
+        user_id = conn.scalar(text(
+            "INSERT INTO users (id, email, password_hash) VALUES (gen_random_uuid(), 'a@example.com', 'x') RETURNING id"
+        ))
+        workspace_id = conn.scalar(text(
+            "INSERT INTO workspaces (id, name, kind) VALUES (gen_random_uuid(), 'Personal', 'personal') RETURNING id"
+        ))
+        document_id = conn.scalar(text(
+            "INSERT INTO documents (id, workspace_id, title, original_filename, storage_key, size_bytes, sha256, status) "
+            "VALUES (gen_random_uuid(), :w, 't', 't.pdf', 'k', 1, repeat('a', 64), 'ready') RETURNING id"
+        ), {"w": workspace_id})
+        conn.execute(text(
+            "INSERT INTO document_overviews (document_id, status, points, sections, questions) "
+            "VALUES (:d, 'ready', '[]', '[]', '[]')"
+        ), {"d": document_id})
+        conversation_id = conn.scalar(text(
+            "INSERT INTO conversations (id, document_id, user_id, title) VALUES (gen_random_uuid(), :d, :u, 't') RETURNING id"
+        ), {"d": document_id, "u": user_id})
+        conn.execute(text(
+            "INSERT INTO messages (id, conversation_id, role, content, outcome, citations, mode, closest_sections) "
+            "VALUES (gen_random_uuid(), :c, 'assistant', 'a', 'answered', '[]', 'overview', NULL)"
+        ), {"c": conversation_id})
+
+    command.downgrade(alembic_config, EMBEDDING_MODEL_REVISION)
+
+    with migrations_engine.connect() as conn:
+        assert conn.scalar(text("SELECT mode FROM messages")) == "section"
+        columns = {c["name"] for c in inspect(conn).get_columns("messages")}
+    assert "closest_sections" not in columns
+    assert "document_overviews" not in tables(migrations_engine)

@@ -89,6 +89,7 @@ def save_pair(
     *,
     mode: str = "question",
     retrieval_query: str | None = None,
+    closest_sections: list[dict] | None = None,
 ) -> Message:
     """The question and its answer, in the caller's transaction. Separate
     INSERTs, so clock_timestamp() gives the question the earlier time."""
@@ -99,7 +100,7 @@ def save_pair(
     db.flush()
     reply = Message(
         conversation_id=conversation.id, role=ROLE_ASSISTANT, content=answer, outcome=outcome,
-        citations=citations, mode=mode, retrieval_query=retrieval_query,
+        citations=citations, mode=mode, retrieval_query=retrieval_query, closest_sections=closest_sections,
     )
     db.add(reply)
     db.flush()

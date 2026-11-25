@@ -45,12 +45,14 @@ from sqlalchemy.orm import sessionmaker
 from app.cli.users import database_label
 from app.core.config import settings
 from app.core.security import hash_password
-from app.models import Document, User
+from app.models import Document, DocumentOverview, User
+from app.models.overview import OVERVIEW_READY
 from app.models.document import RETRYABLE_CODES, STAGE_EXTRACTING, STATUS_FAILED, STATUS_PROCESSING, STATUS_READY
 from app.services import documents as docs
 from app.services import modes
 from app.services.ai import AIClient, AIServiceError, ChatMessage, ChatReply, DailyLimitReached, EmbeddingMode
 from app.services.citations import strip_markers
+from app.services.overview import ensure_overview
 from app.services.processing import (
     ProcessingFailed,
     extract_pages,
@@ -164,6 +166,24 @@ def embedding_requests_for(data: bytes, title: str) -> int:
     return math.ceil(len(chunks) / settings.embedding_batch_size)
 
 
+def overview_requests_for(data: bytes, title: str) -> int:
+    """Requests writing this PDF's overview will use: chat (one, or one per
+    part plus one to combine) and one embedding request for its questions."""
+    try:
+        prepared = prepare(extract_pages(data, settings.max_pages), title)
+    except ProcessingFailed as failure:
+        raise RunRefused(f"the demo document {title} can't be read ({failure.code})") from None
+    chars = sum(len(chunk.content) for chunk in prepared.chunks)
+    parts = 1 if chars <= settings.overview_max_chars else math.ceil(chars / settings.overview_part_chars)
+    return (1 if parts == 1 else parts + 1) + 1
+
+
+def overview_ready(session_factory: sessionmaker, document_id: uuid.UUID) -> bool:
+    with session_factory() as db:
+        overview = db.get(DocumentOverview, document_id)
+        return overview is not None and overview.status == OVERVIEW_READY
+
+
 def ready_document(
     session_factory: sessionmaker, storage: Storage, ai: AIClient, user_id: uuid.UUID,
     qdoc: QualityDocument, data: bytes,
@@ -176,7 +196,7 @@ def ready_document(
     ):
         with session_factory() as db, db.begin():
             restart_processing(db, db.get(Document, document.id))  # resume, as a retry does
-        process_document(document.id, storage, ai, session_factory)
+        process_document(document.id, storage, ai, session_factory, overview=False)
     elif document is None:
         with session_factory() as db:
             workspace = get_personal_workspace(db, user_id)
@@ -190,7 +210,7 @@ def ready_document(
             db.flush()
             storage.save(key, data, "application/pdf")
             db.commit()
-        process_document(document_id, storage, ai, session_factory)
+        process_document(document_id, storage, ai, session_factory, overview=False)
     document = existing_document(session_factory, user_id, data)
     if document.status != STATUS_READY:
         raise RunRefused(f"the demo document {qdoc.key} is {document.status} ({document.error_code or 'no code'})")
@@ -240,7 +260,8 @@ def question_texts(cases: list[Case]) -> list[str]:
 # --- Planning -------------------------------------------------------------------------------------------
 
 def request_plan(
-    cases: list[Case], uploads: int, retrieval_only: bool, cached: set[str] | frozenset[str] = frozenset()
+    cases: list[Case], uploads: int, retrieval_only: bool, cached: set[str] | frozenset[str] = frozenset(),
+    overviews: int = 0,
 ) -> tuple[int, str]:
     """(requests, explanation) for the run, one attempt each. Questions in
     cached are already embedded, so need no request."""
@@ -255,15 +276,19 @@ def request_plan(
         parts.append("1 to embed the questions" + (f" ({reused} of {len(texts)} cached)" if reused else ""))
     if retrieval_only:
         return uploads + embed, ", ".join(parts)
+    if overviews:
+        parts.append(f"{overviews} to write overviews")
     chats = follow_ups = 0
     for case in cases:
+        if case.expect_mode == "overview":
+            continue  # answered from the stored overview: no request
         chats += len(case.turns)
         # Each later turn of a follow up: one rewrite, and one embedding for it
         follow_ups += 2 * (len(case.turns) - 1)
     parts.append(f"{chats} for answers")
     if follow_ups:
         parts.append(f"{follow_ups} for rewriting and embedding follow ups")
-    return uploads + embed + chats + follow_ups, ", ".join(parts)
+    return uploads + embed + overviews + chats + follow_ups, ", ".join(parts)
 
 
 def confirmed(args, requests: int, explanation: str, ask: Callable[[str], str], out: Callable[[str], None]) -> bool:
@@ -368,7 +393,9 @@ def run(
     user_id = quality_user(session_factory)
     needed = {case.document for case in cases}
     files: dict[str, bytes] = {}
-    uploads = 0
+    uploads = overviews = 0
+    # Questions about the whole document are answered from its overview: write it first
+    needs_overview = {case.document for case in cases if case.expect_mode == "overview"}
     try:
         for key in needed:
             qdoc = quality_set.documents[key]
@@ -376,11 +403,16 @@ def run(
             existing = existing_document(session_factory, user_id, files[key])
             if existing is None or existing.status != STATUS_READY or is_stale(existing, ai):
                 uploads += embedding_requests_for(files[key], qdoc.title)
+            if (
+                not args.retrieval_only and key in needs_overview
+                and (existing is None or not overview_ready(session_factory, existing.id))
+            ):
+                overviews += overview_requests_for(files[key], qdoc.title)
     except (OSError, RunRefused) as error:
         out(f"Can't run: {error}")
         return REFUSED
 
-    requests, explanation = request_plan(cases, uploads, args.retrieval_only, set(cached))
+    requests, explanation = request_plan(cases, uploads, args.retrieval_only, set(cached), overviews=overviews)
     if not confirmed(args, requests, explanation, ask, out):
         out("Cancelled. No AI request was made.")
         return REFUSED
@@ -411,6 +443,11 @@ def run(
             key: ready_document(session_factory, storage, recording, user_id, quality_set.documents[key], files[key])
             for key in sorted(needed)
         }
+        if not args.retrieval_only:
+            for key in sorted(needs_overview):
+                ensure_overview(documents[key].id, recording, session_factory)
+                if not overview_ready(session_factory, documents[key].id):
+                    out(f"  The overview of {key} couldn't be written: its whole document questions will fail.")
         # Every question answered by retrieval and not cached yet, in one request
         missing = [text for text in question_texts(cases) if text not in recording.query_vectors]
         if missing:

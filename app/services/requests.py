@@ -7,6 +7,9 @@ Modes:
 - page: the question names pages ("page 12", "pages 10 to 11", "p. 5")
 - section: it names a section by number ("section 4.6", "chapter 3"), or
   asks for a summary of one by title ("summarise the leave policy")
+- overview: it asks about the whole document ("what are the key points?",
+  "give me 2 main things I should know", "summarise the handbook"), with no
+  topic of its own; answered from the document's stored overview
 - question: anything else, answered by retrieval as before
 """
 
@@ -16,6 +19,7 @@ from dataclasses import dataclass, field
 MODE_QUESTION = "question"
 MODE_PAGE = "page"
 MODE_SECTION = "section"
+MODE_OVERVIEW = "overview"
 
 # Words that don't make a title match ("the leave policy" is "leave")
 TITLE_STOPWORDS = {"the", "and", "of", "policy", "section"}
@@ -65,6 +69,11 @@ class ParsedRequest:
     section: SectionInfo | None = None
     # section mode: the reference that matched nothing, e.g. "section 15"
     unknown_section: str | None = None
+    # overview mode: how many main points were asked for ("2 main things"),
+    # or None for all of them; and whether to add a line per section
+    # (summarise, overview, what it covers)
+    count: int | None = None
+    with_sections: bool = False
 
 
 # --- Pages -------------------------------------------------------------------------------
@@ -147,9 +156,80 @@ def _by_title(question: str, sections: list[SectionInfo]) -> SectionInfo | None:
     return min(matches, key=lambda s: (-len(s.title), s.level, s.position))
 
 
+# --- Questions about the whole document -----------------------------------------------------
+
+_NUMBER_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+}
+_COUNT = r"(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)"
+_THINGS = r"(?:things?|points?|takeaways?|rules?|messages?|ideas?|facts?|topics?|lessons?|parts?)"
+_DOCUMENT = r"(?:handbook|document|doc|guide|policy|pdf|file|manual|booklet|text|whole thing)"
+
+# Phrases that ask about the whole document. Each still needs no topic of its own.
+_BROAD = [
+    re.compile(rf"\b(?:most important|key|main|biggest|top)\s+(?:{_COUNT}\s+)?{_THINGS}", re.IGNORECASE),
+    re.compile(rf"\b{_COUNT}\s+(?:most important|important|key|main|biggest)\s+{_THINGS}", re.IGNORECASE),
+    re.compile(rf"\btop\s+{_COUNT}\b", re.IGNORECASE),
+    re.compile(r"\bwhat\s+(?:should|do|must|need to)\s+i\s+(?:need to\s+)?know\b", re.IGNORECASE),
+    re.compile(r"\btl;?\s?dr\b", re.IGNORECASE),
+    # Up to a few words between, such as the document's own title: the topic check decides
+    re.compile(r"\bwhat(?:'s| is| does)\s+(?:this|the|it)\b(?:\s+[\w'-]+){0,8}?\s*\b(?:about|cover)", re.IGNORECASE),
+    re.compile(rf"\b(?:summari[sz]e|summary of|overview of|sum up)\s+(?:the|this|it)\b", re.IGNORECASE),
+]
+# Asking for a summary of it adds a line per section to the main points
+_WITH_SECTIONS = re.compile(r"\b(?:summari[sz]e|summary|overview|sum up|cover|about)\b", re.IGNORECASE)
+_COUNTED = [
+    re.compile(rf"\b{_COUNT}\s+(?:most important|important|key|main|biggest)\s+{_THINGS}", re.IGNORECASE),
+    re.compile(rf"\btop\s+{_COUNT}\b", re.IGNORECASE),
+    re.compile(rf"\b(?:in|into|as)\s+{_COUNT}\s+{_THINGS}", re.IGNORECASE),
+    re.compile(rf"\b{_COUNT}\s+{_THINGS}\b", re.IGNORECASE),
+]
+# Words that don't make a topic: how the question is asked, who for, and the document itself
+_NOT_A_TOPIC = {
+    *"what whats are is the a an of in on this these that it its to me give tell show list please can could you i "
+     "my we us our should must need do does about for from with and or be there any all whole entire so far "
+     "know read reading want would like just quick short brief briefly overall general really some really "
+     "most important key main biggest top thing point takeaway rule message idea fact topic lesson part "
+     "summarise summarize summary overview sum up tldr tl dr cover essential basic everything anything "
+     "handbook document doc guide policy pdf file manual booklet text "
+     "staff member employee new starter joiner teacher worker colleague people someone everyone person reader "
+     "beginner newcomer first day week year here".split(),
+    *_NUMBER_WORDS,
+}
+
+
+def _count_in(question: str) -> int | None:
+    for pattern in _COUNTED:
+        if match := pattern.search(question):
+            token = match.group(1).lower()
+            number = int(token) if token.isdigit() else _NUMBER_WORDS[token]
+            return number if number > 0 else None
+    return None
+
+
+def broad_request(question: str, document_title: str = "") -> ParsedRequest | None:
+    """An overview request if the question asks about the whole document and
+    names no topic of its own; None otherwise (then it is a question).
+    Rules only, no AI request: when in doubt, it is a question."""
+    if not any(pattern.search(question) for pattern in _BROAD):
+        return None
+    # The question's words are stemmed ("this" -> "thi"), so the ignored ones are too
+    ignored = {_stem(w) for w in _NOT_A_TOPIC} | _words(document_title)
+    topic = [w for w in _words(question) if len(w) > 1 and not w.isdigit() and w not in ignored]
+    if topic:
+        return None  # "what should I know about sick leave?" is a question
+    count = _count_in(question)
+    # A number asked for is exactly that many points, with nothing added
+    return ParsedRequest(
+        mode=MODE_OVERVIEW, count=count, with_sections=count is None and bool(_WITH_SECTIONS.search(question))
+    )
+
+
 # --- The parser ----------------------------------------------------------------------------
 
-def parse_request(question: str, page_count: int, sections: list[SectionInfo]) -> ParsedRequest:
+def parse_request(
+    question: str, page_count: int, sections: list[SectionInfo], document_title: str = ""
+) -> ParsedRequest:
     pages = _pages_in(question)
     if pages:
         return ParsedRequest(
@@ -172,6 +252,12 @@ def parse_request(question: str, page_count: int, sections: list[SectionInfo]) -
             unknown = f"{keyword.lower()} {token}"
     if unknown is not None:
         return ParsedRequest(mode=MODE_SECTION, unknown_section=unknown)
+
+    # Before the title match: "summarise the handbook" must not match a
+    # section called "About this handbook"
+    broad = broad_request(question, document_title)
+    if broad is not None:
+        return broad
 
     if SUMMARY_VERBS.search(question):
         section = _by_title(question, body)

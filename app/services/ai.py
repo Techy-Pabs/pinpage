@@ -192,9 +192,26 @@ def answer_deadline(seconds: float, clock: Callable[[], float] = time.monotonic)
         _deadline.reset(token)
 
 
+# A longer timeout for the requests made inside longer_timeout(): the
+# overview reads a whole document in one request
+_longer: ContextVar[float | None] = ContextVar("pinpage_longer_timeout", default=None)
+
+
+@contextmanager
+def longer_timeout(seconds: float):
+    """Requests made inside get this timeout instead of the usual one."""
+    token = _longer.set(seconds)
+    try:
+        yield
+    finally:
+        _longer.reset(token)
+
+
 def request_timeout(usual: float) -> float:
-    """The timeout for the next AI request: usual, or less if the answer's
-    deadline is closer. Raises AnswerTimeUp when no time is left."""
+    """The timeout for the next AI request: usual (or longer_timeout's), or
+    less if the answer's deadline is closer. Raises AnswerTimeUp when no
+    time is left."""
+    usual = _longer.get() or usual
     deadline = _deadline.get()
     if deadline is None:
         return usual
@@ -571,14 +588,22 @@ class LocalFakeAI(FakeAI):
         "it always cites the first one [S1]."
     )
 
+    overview_reply = "\n".join(
+        [f"POINT: This is fake overview point {n} for local development [S{n}]." for n in range(1, 5)]
+        + ["QUESTION: What does this document cover?", "QUESTION: Who is this document for?"]
+    )
+
     def __init__(self, dimensions: int):
         super().__init__(dimensions)
         self.reply = LocalFakeAI.reply
 
     def generate(self, system_prompt: str, history: list[ChatMessage], max_tokens: int | None = None) -> ChatReply:
         request_timeout(self.usual_timeout)  # the answer's deadline still applies
-        if "<excerpts" not in system_prompt and "<part_summaries" not in system_prompt:
+        if "<excerpts" not in system_prompt and "<part_summaries" not in system_prompt and "<part_points" not in system_prompt:
             raise AIServiceError("the fake AI only answers from excerpts")
+        if "QUESTION:" in system_prompt or "<part_points" in system_prompt:
+            # The overview prompt: fake points citing the first excerpts, and fake questions
+            return ChatReply(self.overview_reply, "stop", "fake", 0, 0)
         return ChatReply(self.reply, "stop", "fake", 0, 0)
 
     def embed_batch(self, texts: list[str], mode: EmbeddingMode) -> list[list[float]]:

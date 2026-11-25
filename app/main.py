@@ -11,8 +11,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.core.config import Settings, settings
 from app.core.errors import DEFAULT_CODES, ApiError, error_body
 from app.db.session import SessionLocal
-from app.routers import auth, conversations, documents, limits, usage
+from app.routers import auth, conversations, documents, limits, overview, usage
 from app.dependencies import get_ai
+from app.services.overview import mark_stuck_overviews
 from app.services.processing import count_stale_documents, mark_stuck_documents
 
 # Show INFO logs from our own modules
@@ -37,6 +38,7 @@ async def lifespan(app: FastAPI):
     log_startup_warnings(settings)
     try:
         mark_stuck_documents(app.state.session_factory, settings.processing_timeout_minutes)
+        mark_stuck_overviews(app.state.session_factory, settings.processing_timeout_minutes)
     except Exception as error:
         # A housekeeping step: log it and start anyway
         logger.error("Startup check for stuck documents failed (%s)", type(error).__name__)
@@ -119,6 +121,7 @@ app.include_router(documents.router)
 app.include_router(conversations.router)
 app.include_router(usage.router)
 app.include_router(limits.router)
+app.include_router(overview.router)
 
 
 # Visiting the base URL opens the Swagger page. Hidden from the docs themselves.

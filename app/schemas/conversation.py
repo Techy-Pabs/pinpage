@@ -27,6 +27,12 @@ class Citation(BaseModel):
     snippet: str  # up to 200 characters from the cited text
 
 
+class ClosestSection(BaseModel):
+    number: str | None
+    title: str
+    page: int  # where its closest excerpt starts
+
+
 class MessageResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -35,8 +41,12 @@ class MessageResponse(BaseModel):
     content: str
     outcome: str | None  # answered or not_found, for the assistant's answers
     citations: list[Citation] | None  # the assistant's sources; empty for not_found
-    mode: str | None  # answers only: question, page (whole pages) or section (a summary)
+    # answers only: question, page (whole pages), section (a summary) or
+    # overview (a question about the whole document, from its stored overview)
+    mode: str | None
     retrieval_query: str | None  # answers only: the rewritten follow up used for retrieval, if any
+    # not found answers to questions: the closest sections, best first (no AI request)
+    closest_sections: list[ClosestSection] | None = None
     created_at: datetime
 
 

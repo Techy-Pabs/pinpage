@@ -105,6 +105,13 @@ def rate_limits_out_of_the_way(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_overviews_unless_asked(monkeypatch):
+    """Processing writes no overview in tests, so uploads make no chat
+    request; tests of the overview turn it on (settings.write_overviews)."""
+    monkeypatch.setattr(settings, "write_overviews", False)
+
+
+@pytest.fixture(autouse=True)
 def fake_storage():
     """Used automatically by every test: the app stores files in memory.
 

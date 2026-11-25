@@ -95,6 +95,8 @@ Every document endpoint needs a login (`Authorization: Bearer <token>`). Swagger
 | GET /auth/me | The logged in user | 200 | 401 |
 | POST /documents | Uploads a PDF (multipart form: `file`, optional `title`) | 202, status `processing` | 400 `not_pdf`, 403 `document_limit_reached`, 409 `duplicate_document`, 413 `file_too_large`, 502 `storage_error` |
 | GET /documents | Your documents, newest first. `needs_reembedding` is true for a ready document embedded by another embedding model (or the local fake AI): retry it before asking about it | 200 | 401 |
+| GET /documents/{id}/overview | The document's overview: its main points and a line per top-level section, each with citations like an answer's, and questions it answers. `status`: `pending` (not ready yet), `writing`, `ready`, `unavailable` (with `error_code`) or `missing` (written before overviews existed) | 200 | 404 |
+| POST /documents/{id}/overview/retry | Writes an `unavailable` or `missing` overview again (its embeddings are only read) | 202, status `writing` | 404, 409 `overview_retry_not_allowed`, 409 `embedding_model_changed` |
 | GET /documents/{id} | One document and its status. While `processing`, `stage` says what it is doing: `extracting`, `finding_sections` or `embedding` (null in any other status) | 200 | 404 `document_not_found` |
 | GET /documents/{id}/pages/{page_number} | The text of one page (pages start at 1) | 200 | 404 `document_not_found` or `page_not_found`, 409 `document_not_ready` |
 | GET /documents/{id}/sections | The detected sections in order, with their pages and `kind` (`body` or `front_matter`) | 200 | 404, 409 `document_not_ready` |
@@ -103,7 +105,7 @@ Every document endpoint needs a login (`Authorization: Bearer <token>`). Swagger
 | POST /documents/{id}/conversations | Starts a conversation with a ready document | 201 | 404, 409 `document_not_ready` |
 | GET /documents/{id}/conversations | Your conversations with this document, newest first | 200 | 404 |
 | GET /conversations/{id} | One conversation with its messages, oldest first | 200 | 404 `conversation_not_found` |
-| POST /conversations/{id}/messages | Asks a question (`{"content": "..."}`, up to 2,000 characters) and returns the answer with its citations | 201 | 404, 409 `embedded_with_fake_ai` or `embedding_model_changed` (retry the document first), 422, 429 `daily_limit_reached`, 503 `ai_unavailable` (nothing saved) |
+| POST /conversations/{id}/messages | Asks a question (`{"content": "..."}`, up to 2,000 characters) and returns the answer with its citations. A question about the whole document (mode `overview`) is answered from its overview, with no AI request and not counted; a not found answer lists `closest_sections` | 201 | 404, 409 `embedded_with_fake_ai` or `embedding_model_changed` (retry the document first), 422, 429 `daily_limit_reached`, 503 `ai_unavailable` (nothing saved) |
 | DELETE /conversations/{id} | Deletes a conversation and its messages | 204 | 404 |
 | DELETE /documents/{id} | Deletes the file, the document and its pages, in any status | 204 | 404, 502 `storage_error` (the document is kept, so you can retry) |
 | GET /usage | Your questions today: `questions_used_today`, `questions_per_day` and `resets_at` (the next midnight UTC) | 200 | 401 |
@@ -156,7 +158,10 @@ All set in `.env`, so they change without code changes:
 | `AI_CHAT_FALLBACK_MODELS` | `nvidia/nemotron-3.5-lightning:free,nvidia/nemotron-3.5-super-vl:free` | Tried in order if the chat model can't answer. All are sent in one request, as OpenRouter's fallback list |
 | `RETRIEVAL_TOP_K` | 6 | Excerpts of the document sent with a question at most |
 | `RETRIEVAL_MIN_SIMILARITY` | 0.35 | How similar an excerpt must be to be used (chosen from the quality check's cut off table) |
-| `DAILY_QUESTIONS_PER_USER` | 20 | Questions per user per day, counted in UTC (429 after that) |
+| `DAILY_QUESTIONS_PER_USER` | 20 | Questions per user per day, counted in UTC (429 after that). Questions answered from the overview don't count |
+| `OVERVIEW_MAX_CHARS`, `OVERVIEW_PART_CHARS` | 150000, 100000 | A document up to this long gets its overview from one chat request; a longer one in parts, plus one request to combine them |
+| `AI_TIMEOUT_SECONDS_OVERVIEW`, `AI_MAX_TOKENS_OVERVIEW` | see `.env.example` | The overview request reads the whole document: its own timeout and output limit (measured in `quality/RESULTS.md`) |
+| `CLOSEST_SECTION_FLOOR` | 0.20 | A not found answer lists up to 3 closest sections scoring at least this |
 | `ANSWER_TIME_LIMIT_SECONDS` | 90 | Longest time one answer may take, across all its AI requests (rewrite, embedding, every attempt, every summary part). Each request's timeout shrinks to the time left; past it, 503 `ai_unavailable` with nothing saved or counted |
 | `MAX_PAGES_PER_QUESTION` | 3 | Pages read for one page question; more are cut, with a note in the answer |
 | `SUMMARY_PART_CHARS` | 12000 | Characters per summary part; a longer section is summarised in parts, then combined |
@@ -220,6 +225,14 @@ docker compose run --rm quality models                                          
 - If OpenRouter's free daily allowance runs out (a 429 with a per day message), the run stops, keeps the cases it finished, and says so. Run the rest another day with `--only`.
 - `--retrieval-only` makes no chat requests. It stores the similarity of every chunk to each question and prints, for cut offs from 0.20 to 0.50, how many answerable questions keep an expected section and how many not found questions still have a chunk above the cut off.
 - Results, including the answers, are saved to `quality/results/<timestamp>-<set>.json`, which is not committed. Runs worth keeping get one line in `quality/RESULTS.md`.
+
+## Finding your way in a document
+
+Once a document is ready, Pinpage writes its **overview** in the background: one chat request reads the whole document and returns 4 to 6 main points and a line on each top-level section, each cited with page markers and checked like an answer, plus 8 to 10 questions the document can answer. Each question is kept only if retrieval scores it above `RETRIEVAL_MIN_SIMILARITY` (one embedding request for all of them). A failure never affects the document: the overview is marked unavailable and can be retried on its own.
+
+A question about the whole document ("what are the key points?", "give me 2 main things I should know", "summarise the handbook") is recognised by rules, with no AI request, and answered from the overview: the number of points asked for, with their page marks, plus a line per section for a summary. It isn't counted toward the daily limit, so it works even after the limit is reached. A question that names a topic ("what should I know about sick leave?") is an ordinary question. Until the overview is written, broad questions are answered as ordinary questions.
+
+When nothing in the document is close enough to a question, the not found answer lists the 2 or 3 closest sections (number, title and page), from the scores retrieval already worked out.
 
 ## Changing the embedding model
 

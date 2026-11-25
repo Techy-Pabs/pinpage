@@ -24,12 +24,12 @@ from pathlib import Path
 import yaml
 
 KINDS = ("answer", "not_found", "partial", "page", "section", "follow_up", "injection")
-MODES = ("question", "page", "section")
+MODES = ("question", "page", "section", "overview")
 
 # Cut offs for the --retrieval-only table: 0.20 to 0.50 in steps of 0.05
 CUTOFFS = tuple(round(0.20 + 0.05 * step, 2) for step in range(7))
 
-CHECKS = ("retrieval", "answer", "citation", "mode", "outcome")
+CHECKS = ("retrieval", "answer", "citation", "mode", "outcome", "lines")
 
 
 class QualitySetError(Exception):
@@ -54,6 +54,8 @@ class Case:
     expect_sections: list[str] = field(default_factory=list)
     expect_pages: list[int] = field(default_factory=list)
     expect_mode: str | None = None
+    # How many lines of the answer carry a page mark ("give me 2 main things")
+    expect_lines: int | None = None
 
     @property
     def question(self) -> str:
@@ -123,6 +125,9 @@ def parse_set(data: dict) -> QualitySet:
         mode = raw.get("expect_mode")
         if mode is not None and mode not in MODES:
             raise QualitySetError(f"case {case_id}: expect_mode must be one of {', '.join(MODES)}")
+        lines = raw.get("expect_lines")
+        if lines is not None and (not isinstance(lines, int) or lines < 1):
+            raise QualitySetError(f"case {case_id}: expect_lines must be a number of lines")
         document = str(raw.get("document", default_document))
         if document not in documents:
             raise QualitySetError(f"case {case_id}: unknown document {document}")
@@ -130,7 +135,7 @@ def parse_set(data: dict) -> QualitySet:
             id=case_id, kind=kind, turns=turns, document=document, expect_any=expect_any,
             expect_none=_strings(raw.get("expect_none"), f"case {case_id}: expect_none"),
             expect_sections=_strings(raw.get("expect_sections"), f"case {case_id}: expect_sections"),
-            expect_pages=pages, expect_mode=mode,
+            expect_pages=pages, expect_mode=mode, expect_lines=lines,
         ))
     if not cases:
         raise QualitySetError("the set has no cases")
@@ -237,6 +242,9 @@ def score_case(case: Case, outcome: CaseOutcome) -> dict[str, bool]:
         checks["mode"] = not failed and outcome.mode == case.expect_mode
     if case.kind == "not_found":
         checks["outcome"] = not failed and outcome.outcome == "not_found" and not outcome.citations
+    if case.expect_lines is not None:
+        cited_lines = [line for line in outcome.answer.splitlines() if re.search(r"\[S\d+\]", line)]
+        checks["lines"] = not failed and len(cited_lines) == case.expect_lines
     if failed and not checks:
         checks["answer"] = False
     return checks

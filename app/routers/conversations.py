@@ -18,6 +18,7 @@ from app.schemas.conversation import (
     QuestionRequest,
 )
 from app.services import answering, modes
+from app.services.requests import MODE_OVERVIEW
 from app.services import conversations as convs
 from app.services.ai import AIClient, AIServiceError
 
@@ -169,8 +170,15 @@ def ask_question(
       overview of probation"). Subsections are included.
     - question: anything else, answered from the most relevant excerpts.
 
+    - overview: it asks about the whole document ("what are the key points?",
+      "give me 2 main things I should know", "summarise the handbook"): the
+      first N main points of its stored overview (with a line per section for
+      a summary), with their page marks. No AI request, and not counted.
+      Until the overview is written, it is answered as a question.
+
     Answers 201 with the answer; the question and answer are saved together,
-    and count as one question however many AI requests the answer used.
+    and count as one question however many AI requests the answer used. A not
+    found answer to a question lists closest_sections: where to look instead.
     429 daily_limit_reached after DAILY_QUESTIONS_PER_USER questions in a
     day (UTC); 503 ai_unavailable, with nothing saved, if the AI can't answer.
     409 embedded_with_fake_ai if the document was embedded by the local fake
@@ -178,10 +186,14 @@ def ask_question(
     embedding model embedded it: retry the document first."""
     question = body.content
 
-    # 1. The daily limit
-    if answering.questions_today(db, current_user.id) >= settings.daily_questions_per_user:
-        raise daily_limit_reached()
+    # 1. The daily limit. A question about the whole document is answered
+    # from its stored overview, with no AI request: never counted, never refused
     document = db.get(Document, conversation.document_id)  # reachable: checked by visible_conversation
+    limit_reached = answering.questions_today(db, current_user.id) >= settings.daily_questions_per_user
+    if limit_reached and not (
+        document.status == STATUS_READY and modes.answers_from_overview(db, current_user.id, document, question)
+    ):
+        raise daily_limit_reached()
     if document.status != STATUS_READY:
         raise document_not_ready()
     history = answering.recent_history(db, conversation.id)
@@ -204,13 +216,15 @@ def ask_question(
     locked = convs.find_visible_conversation(db, current_user.id, conversation.id, lock=True)
     if locked is None:  # deleted, or its document became unreachable, meanwhile
         raise conversation_not_found()
-    if answering.questions_today(db, current_user.id) >= settings.daily_questions_per_user:
+    counted = answer.mode != MODE_OVERVIEW  # an overview answer used no AI request
+    if counted and answering.questions_today(db, current_user.id) >= settings.daily_questions_per_user:
         raise daily_limit_reached()  # another question got there first
     reply_message = answering.save_pair(
         db, locked, question, answer.content, answer.outcome, answer.citations,
-        mode=answer.mode, retrieval_query=answer.retrieval_query,
+        mode=answer.mode, retrieval_query=answer.retrieval_query, closest_sections=answer.closest_sections,
     )
-    answering.count_question(db, current_user.id)  # same transaction, still under the user lock
+    if counted:
+        answering.count_question(db, current_user.id)  # same transaction, still under the user lock
     db.commit()
     db.refresh(reply_message)
     # Ids and outcomes only, never the question or the answer

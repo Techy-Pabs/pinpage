@@ -22,6 +22,8 @@ EXPECTED = {
     ("post", "/conversations/{conversation_id}/messages"),
     ("get", "/usage"),
     ("get", "/limits"),
+    ("get", "/documents/{document_id}/overview"),
+    ("post", "/documents/{document_id}/overview/retry"),
 }
 
 

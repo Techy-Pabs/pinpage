@@ -258,7 +258,7 @@ def _finish_failed(session_factory: sessionmaker, document_id: uuid.UUID, code: 
 # --- The background task ------------------------------------------------------------------
 
 def process_document(
-    document_id: uuid.UUID, storage: Storage, ai: AIClient, session_factory: sessionmaker
+    document_id: uuid.UUID, storage: Storage, ai: AIClient, session_factory: sessionmaker, overview: bool = True
 ) -> None:
     """Runs after the upload (or retry) response is sent.
 
@@ -313,6 +313,12 @@ def process_document(
             return
 
         _finish_ready(session_factory, document_id)
+        if overview and settings.write_overviews:
+            # The document is ready already: the overview is written after,
+            # and a failure here only marks the overview unavailable
+            from app.services.overview import ensure_overview  # imported here: it reads what processing wrote
+
+            ensure_overview(document_id, ai, session_factory)
     except Exception as error:
         # The database (or something unplanned) failed. Only the type is
         # logged: the message could contain page text from a failed INSERT.

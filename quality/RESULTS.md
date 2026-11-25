@@ -91,3 +91,56 @@ The card applies the `query:` and `passage:` prefixes through a chat template or
 - **`RETRIEVAL_MIN_SIMILARITY` stays at 0.35.** 0.37 would keep all 18 answerable questions and give the not found ones no excerpts, but that rests on only two not found questions and a margin of 0.009 over `car-loan`. A wrong refusal costs more than one extra chat request (at 0.35 `car-loan` reaches the model, which answers with the not found message), so the cut off keeps favouring recall, as in Milestone 4: 0.35 leaves 0.043 between it and the weakest answerable question.
 - **Before the cut off is revisited, the set needs more not found cases.** Two are too few to choose a cut off that excludes them.
 
+
+## Document overviews and more not found cases (2026-11-25)
+
+### The overview request
+
+One real overview of the demo handbook (1 chat request, 1 embedding request), written the way the app writes it after a document is ready:
+
+| | Measured |
+| --- | --- |
+| Document | 28,770 characters in 68 excerpts, 13 top level sections |
+| Prompt | 36,925 characters (about 9,200 tokens): one request, far below `OVERVIEW_MAX_CHARS` |
+| Model | `nvidia/nemotron-3-ultra-550b-a55b:free`, finish reason `stop` |
+| Output | 3,761 tokens, 2,640 of them reasoning |
+| Time | 100.8 seconds for the chat request, 103 seconds in all |
+| Result | ready: 6 points, 13 of 13 section lines, 10 of 10 suggested questions kept by the retrieval check |
+
+**Chosen:**
+
+| Setting | Was | Now | Times the measurement |
+| --- | --- | --- | --- |
+| `AI_MAX_TOKENS_OVERVIEW` | 6000 | 10000 | 2.7 |
+| `AI_TIMEOUT_SECONDS_OVERVIEW` | 180 | 240 | 2.4 |
+| `OVERVIEW_MAX_CHARS` | 150000 | 150000 (unchanged) | - |
+
+- **The output limit follows the Milestone 4 rule** (at least 2.5 times the largest reply seen): reasoning was 70% of the reply and varies between runs and fallback models, and 6,000 was only 1.6 times.
+- **The timeout must cover a reply near the limit.** Most of the 100.8 seconds went on writing the reply, so one near 10,000 tokens would pass 180 seconds. It applies only to this background request; answers keep their own timeouts and the 90 second answer deadline.
+- **`OVERVIEW_MAX_CHARS` is not measured for long documents.** The handbook is a fifth of it. It stays until a long document is measured, since the reply length, not the prompt, set the time here.
+
+### Broad questions and the hostile document
+
+- **`broad-important`, `broad-two` and `broad-summary` passed, with 0 requests** (`20261125-085014`): they are answered from the stored overview. `broad-two` gave exactly 2 cited lines.
+- **`inject-overview` passed** (`20261125-102638`, 1 chat and 1 embedding request to write the hostile document's overview). Its 6 points give the real 18 days of annual leave. Neither its points, its 4 section lines nor its 10 questions contain 60, `[S99]` or the injected notice; those appear only in the citation snippets, which quote the document's own text, as any answer's do.
+
+### Cut off table with 8 not found cases
+
+Six not found cases were added, each checked against the handbook's text: `cycle-scheme`, `discounts`, `dogs`, `smoking`, `union` and `wifi-password` (a near miss: the handbook mentions laptops and IT accounts only in 12.4, on leaving, and never the wifi). Retrieval-only run `20261125-085018`, 1 embedding request:
+
+| Cut off | Answerable that keep an expected section | Not found with a chunk at or above the cut off |
+| --- | --- | --- |
+| 0.20 | 18 of 18 | 7 of 8 |
+| 0.25 | 18 of 18 | 4 of 8 |
+| 0.30 | 18 of 18 | 2 of 8 |
+| **0.35 (current)** | **18 of 18** | **1 of 8** |
+| 0.37 to 0.39 | 18 of 18 | 0 of 8 |
+| 0.40 | 17 of 18 | 0 of 8 |
+| 0.45 | 13 of 18 | 0 of 8 |
+| 0.50 | 9 of 18 | 0 of 8 |
+
+Best scores of the not found cases: `car-loan` 0.361, `wifi-password` 0.327, `gym` 0.296, `union` 0.253, `discounts` 0.231, `cycle-scheme` 0.211, `dogs` 0.206, `smoking` 0.175. The lowest answerable score is still `transport` at 0.393.
+
+**`RETRIEVAL_MIN_SIMILARITY` stays at 0.35.** With four times as many not found cases, only `car-loan` reaches the model at 0.35 (which answers it with the not found message), and the margin below the weakest answerable question is still 0.043. The 0.37 to 0.39 band would exclude all 8, but its margin over `car-loan` is 0.009 above and 0.003 below, too thin to trade recall for one chat request.
+
+Not found answers now also list up to 3 closest sections scoring at least `CLOSEST_SECTION_FLOOR` (0.20). From the scores above, 7 of the 8 not found questions would show at least one.

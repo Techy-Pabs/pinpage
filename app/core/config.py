@@ -134,6 +134,18 @@ class Settings(BaseSettings):
     # Questions per user per day (UTC), to protect the shared free allowance
     daily_questions_per_user: int = Field(default=20, gt=0)
 
+    # The document overview, written once after a document is ready: one
+    # chat request reads the whole document (in parts above
+    # OVERVIEW_MAX_CHARS, plus one request to combine them), and one
+    # embedding request checks its suggested questions
+    write_overviews: bool = True
+    overview_max_chars: int = Field(default=150_000, ge=10_000, le=1_000_000)
+    overview_part_chars: int = Field(default=100_000, ge=10_000, le=1_000_000)
+    ai_timeout_seconds_overview: float = Field(default=240, gt=0, le=600)
+    ai_max_tokens_overview: int = Field(default=10_000, gt=0)
+    # "Not found" answers list the closest sections scoring at least this
+    closest_section_floor: float = Field(default=0.20, ge=-1, le=1)
+
     # Page questions: at most this many pages per question
     max_pages_per_question: int = Field(default=3, gt=0, le=10)
     # Section summaries: characters per summary part, and at most this many

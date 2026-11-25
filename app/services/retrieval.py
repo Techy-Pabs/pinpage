@@ -76,8 +76,19 @@ def similar_chunks(
     document filter, so it could return fewer than top_k, or none. One
     document has at most a few hundred chunks, so the exact search is quick.
     """
+    return above_cutoff(scored_chunks(db, user_id, document_id, vector, top_k=top_k), min_similarity, document_id)
+
+
+def scored_chunks(
+    db: Session, user_id: uuid.UUID, document_id: uuid.UUID, vector: Sequence[float], *, top_k: int
+) -> list[RetrievedChunk]:
+    """The top_k closest chunks with their scores, before the cut off (see
+    similar_chunks): what a not found answer's closest sections come from."""
     rows = db.execute(similar_chunks_query(user_id, document_id, vector, top_k)).all()
-    chunks = [RetrievedChunk(*row[:6], similarity=float(row[6])) for row in rows]
+    return [RetrievedChunk(*row[:6], similarity=float(row[6])) for row in rows]
+
+
+def above_cutoff(chunks: list[RetrievedChunk], min_similarity: float, document_id: uuid.UUID) -> list[RetrievedChunk]:
     kept = [c for c in chunks if c.similarity >= min_similarity]
     # Pages and scores only, never the question or the text
     logger.info(

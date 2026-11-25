@@ -3,10 +3,11 @@
 from app.models.chunk import DocumentChunk, DocumentSection
 from app.models.conversation import Conversation, Message, QuestionUsage
 from app.models.document import Document, DocumentPage
+from app.models.overview import DocumentOverview
 from app.models.user import User
 from app.models.workspace import Workspace, WorkspaceMember
 
 __all__ = [
-    "Conversation", "Document", "DocumentChunk", "DocumentPage", "DocumentSection", "Message", "QuestionUsage", "User",
+    "Conversation", "Document", "DocumentChunk", "DocumentOverview", "DocumentPage", "DocumentSection", "Message", "QuestionUsage", "User",
     "Workspace", "WorkspaceMember",
 ]

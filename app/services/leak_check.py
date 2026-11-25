@@ -17,14 +17,26 @@ import re
 import string
 from functools import lru_cache
 
-from app.services.prompts import COMBINE_PROMPT, GROUNDING_PROMPT, PAGE_PROMPT, PART_NOTE, SUMMARY_PROMPT
+from app.services.prompts import (
+    COMBINE_PROMPT,
+    GROUNDING_PROMPT,
+    OVERVIEW_COMBINE_PROMPT,
+    OVERVIEW_PART_NOTE,
+    OVERVIEW_PROMPT,
+    PAGE_PROMPT,
+    PART_NOTE,
+    SUMMARY_PROMPT,
+)
 
 LEAK_RUN_CHARS = 40
 
 PROMPT_LEAK_MESSAGE = "I can't share that. Ask me about the document."
 
 # Every prompt the answering model sees
-_TEMPLATES = (GROUNDING_PROMPT, PAGE_PROMPT, SUMMARY_PROMPT, PART_NOTE, COMBINE_PROMPT)
+_TEMPLATES = (
+    GROUNDING_PROMPT, PAGE_PROMPT, SUMMARY_PROMPT, PART_NOTE, COMBINE_PROMPT,
+    OVERVIEW_PROMPT, OVERVIEW_PART_NOTE, OVERVIEW_COMBINE_PROMPT,
+)
 
 _WHITESPACE = re.compile(r"\s+")
 

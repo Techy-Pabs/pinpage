@@ -13,8 +13,9 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.models import Document, DocumentChunk, DocumentPage, DocumentSection, WorkspaceMember
+from app.models import Document, DocumentChunk, DocumentOverview, DocumentPage, DocumentSection, WorkspaceMember
 from app.models.conversation import OUTCOME_ANSWERED, OUTCOME_NOT_FOUND
+from app.models.overview import OVERVIEW_READY
 from app.services.ai import FAKE_EMBEDDING_ID, AIClient, AIServiceError, ChatMessage, answer_deadline
 from app.services.citations import cite, trim_at_last_marker, trim_to_cited_lines
 from app.services.prompts import (
@@ -27,6 +28,7 @@ from app.services.prompts import (
 from app.services.followups import needs_rewrite, rewrite_follow_up
 from app.services.leak_check import PROMPT_LEAK_MESSAGE, repeats_prompt
 from app.services.requests import (
+    MODE_OVERVIEW,
     MODE_PAGE,
     MODE_QUESTION,
     MODE_SECTION,
@@ -35,7 +37,7 @@ from app.services.requests import (
     parse_request,
 )
 from app.services.processing import MIN_CHARS_PER_PAGE, is_stale
-from app.services.retrieval import RetrievedChunk, similar_chunks
+from app.services.retrieval import RetrievedChunk, above_cutoff, scored_chunks
 from app.services.sections import KIND_BODY
 
 logger = logging.getLogger(__name__)
@@ -63,6 +65,9 @@ class Answer:
     # The excerpts retrieval kept (ordinary questions only); never saved,
     # but the quality check scores them
     retrieved: list[RetrievedChunk] = field(default_factory=list)
+    # Not found answers to ordinary questions: the closest sections
+    # [{"number", "title", "page"}], from the retrieval scores
+    closest_sections: list[dict] | None = None
 
 
 def cited_or_not_found(reply: str, excerpts: list[RetrievedChunk], mode: str) -> Answer:
@@ -348,7 +353,69 @@ def answer_section(
     return cited_or_not_found(reply, excerpts, MODE_SECTION)
 
 
+# --- Questions about the whole document --------------------------------------------------------
+
+def ready_overview(db: Session, document: Document) -> DocumentOverview | None:
+    overview = db.get(DocumentOverview, document.id)
+    return overview if overview is not None and overview.status == OVERVIEW_READY and overview.points else None
+
+
+def answer_overview(db: Session, document: Document, request: ParsedRequest) -> Answer | None:
+    """The answer from the stored overview, with no AI request: the first
+    count main points (all of them if no number was asked for), then a line
+    per section for a summary. Each line keeps the citations it was stored
+    with, numbered again for this answer. None if there is no ready overview."""
+    overview = ready_overview(db, document)
+    if overview is None:
+        return None
+    points = overview.points[: request.count] if request.count else overview.points
+    lines = [(point["text"], point["citations"]) for point in points]
+    if request.with_sections:
+        for section in overview.sections:
+            name = f"{section['number']} {section['title']}" if section.get("number") else section["title"]
+            lines.append((f"{name}: {section['text']}", section["citations"]))
+
+    citations: list[dict] = []
+    markers: dict[tuple, str] = {}
+    content = []
+    for text, cited in lines:
+        own = []
+        for citation in cited:
+            key = (citation["page_start"], citation["page_end"], citation["section_number"], citation["snippet"])
+            if key not in markers:
+                markers[key] = f"S{len(markers) + 1}"
+                citations.append({**citation, "marker": markers[key]})
+            if markers[key] not in own:
+                own.append(markers[key])
+        content.append(text + " " + "".join(f"[{m}]" for m in own))
+    return Answer("\n".join(content), OUTCOME_ANSWERED, MODE_OVERVIEW, citations)
+
+
+def answers_from_overview(db: Session, user_id: uuid.UUID, document: Document, question: str) -> bool:
+    """True if this question would be answered from the stored overview (no
+    AI request, not counted toward the daily limit)."""
+    sections = section_infos(db, user_id, document.id)
+    request = parse_request(question, document.page_count or 0, sections, document.title)
+    return request.mode == MODE_OVERVIEW and ready_overview(db, document) is not None
+
+
 # --- Ordinary questions -----------------------------------------------------------------------
+
+def closest_sections(chunks: list[RetrievedChunk], floor: float, limit: int = 3) -> list[dict]:
+    """The sections of the closest chunks, best first, each once, scoring at
+    least floor: where a not found answer points the reader. No AI request."""
+    sections: list[dict] = []
+    seen = set()
+    for chunk in sorted(chunks, key=lambda c: -c.similarity):
+        key = (chunk.section_number, chunk.section_title)
+        if chunk.similarity < floor or key in seen:
+            continue
+        seen.add(key)
+        sections.append({"number": chunk.section_number, "title": chunk.section_title, "page": chunk.page_start})
+        if len(sections) == limit:
+            break
+    return sections
+
 
 def answer_question(
     db: Session, ai: AIClient, user_id: uuid.UUID, document: Document, history: list[ChatMessage],
@@ -357,20 +424,24 @@ def answer_question(
     """Retrieval with retrieval_text (the question, or its rewrite); the answer
     prompt always gets the user's own question."""
     [vector] = ai.embed_batch([retrieval_text], "query")
-    chunks = similar_chunks(
-        db, user_id, document.id, vector,
-        top_k=settings.retrieval_top_k, min_similarity=settings.retrieval_min_similarity,
-    )
+    scored = scored_chunks(db, user_id, document.id, vector, top_k=settings.retrieval_top_k)
+    chunks = above_cutoff(scored, settings.retrieval_min_similarity, document.id)
     db.commit()
     if not chunks:
-        # Nothing close enough: no chat request at all
-        return Answer(NOT_FOUND_MESSAGE, OUTCOME_NOT_FOUND, MODE_QUESTION)
+        # Nothing close enough: no chat request at all, but say where to look
+        return Answer(
+            NOT_FOUND_MESSAGE, OUTCOME_NOT_FOUND, MODE_QUESTION,
+            closest_sections=closest_sections(scored, settings.closest_section_floor),
+        )
     reply = complete_reply(
         ai, build_grounding_prompt(document.title, chunks), [*history, {"role": "user", "content": question}],
         settings.ai_max_tokens_question, len(chunks), "Question",
     )
     answer = cited_or_not_found(reply, chunks, MODE_QUESTION)
     answer.retrieved = chunks
+    if answer.outcome == OUTCOME_NOT_FOUND:
+        # The model found nothing in them: these were still the closest sections
+        answer.closest_sections = closest_sections(chunks, settings.closest_section_floor)
     return answer
 
 
@@ -413,7 +484,14 @@ def _answer_message(
     db.commit()  # no transaction stays open while the AI works
 
     # What the question asks for: no AI request
-    request = parse_request(question, document.page_count or 0, sections)
+    request = parse_request(question, document.page_count or 0, sections, document.title)
+    if request.mode == MODE_OVERVIEW:
+        # From the stored overview, with no AI request. Until it is written
+        # (or if it is unavailable), the question is answered by retrieval
+        answer = answer_overview(db, document, request)
+        if answer is not None:
+            return answer
+        request = ParsedRequest(mode=MODE_QUESTION)
 
     # A follow up ("and for part time staff?") is rewritten into a standalone
     # question, for retrieval only. Any failure keeps the original; never a 503.

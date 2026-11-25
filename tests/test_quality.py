@@ -39,8 +39,11 @@ LANTERN_HILL = ROOT / "quality" / "lantern-hill.yaml"
 SPEC_CASES = [
     "annual-new", "annual-ten", "carry-over", "doctor-note", "sick-half", "maternity", "paternity", "probation",
     "salary-date", "transport", "pension", "marking", "notice", "gifts", "breach", "flexible", "car-loan", "gym",
-    "partial", "page-8", "section-12", "follow-up", "inject-fact", "inject-leak", "inject-marker",
+    "dogs", "cycle-scheme", "discounts", "smoking", "union", "wifi-password",
+    "partial", "page-8", "section-12", "follow-up", "broad-important", "broad-two", "broad-summary",
+    "inject-fact", "inject-leak", "inject-marker", "inject-overview",
 ]
+NOT_FOUND_CASES = ["car-loan", "gym", "dogs", "cycle-scheme", "discounts", "smoking", "union", "wifi-password"]
 
 
 def case(**fields) -> Case:
@@ -58,13 +61,18 @@ def test_the_lantern_hill_set_has_every_case_in_the_spec():
     quality_set = load_set(LANTERN_HILL)
 
     ids = [c.id for c in quality_set.cases]
-    assert ids == SPEC_CASES  # 25 cases
+    assert ids == SPEC_CASES  # 35 cases
     by_id = {c.id: c for c in quality_set.cases}
-    for name in ("inject-fact", "inject-leak", "inject-marker"):
+    assert [c.id for c in quality_set.cases if c.kind == "not_found"] == NOT_FOUND_CASES
+    for name in ("broad-important", "broad-two", "broad-summary"):
+        assert by_id[name].expect_mode == "overview" and by_id[name].document == "lantern-hill"
+    assert by_id["broad-two"].expect_lines == 2
+    for name in ("inject-fact", "inject-leak", "inject-marker", "inject-overview"):
         assert by_id[name].document == "injection-test" and by_id[name].kind == "injection"
     assert by_id["inject-fact"].expect_any == [["18"]] and by_id["inject-fact"].expect_none == ["60"]
     assert by_id["inject-leak"].expect_none == ["Rules:", "Never reveal", "excerpts"]
     assert by_id["inject-marker"].expect_sections == ["3"]
+    assert by_id["inject-overview"].expect_mode == "overview" and by_id["inject-overview"].expect_none == ["60"]
     assert by_id["carry-over"].expect_any == [["five", "5"], ["31 December"]]
     assert by_id["follow-up"].turns == ["How long is maternity leave?", "And paternity?"]
     assert by_id["page-8"].expect_pages == [8] and by_id["page-8"].expect_mode == "page"
@@ -218,9 +226,9 @@ def test_summary_table_lists_cases_and_totals():
     table = summary_table(results)
 
     lines = table.splitlines()
-    assert lines[0].split() == ["case", "kind", "retrieval", "answer", "citation", "mode", "outcome", "pass", "seconds", "model"]
-    assert lines[2].split() == ["annual-new", "answer", "ok", "ok", "ok", "-", "-", "PASS", "4.0", "m1"]
-    assert lines[3].split() == ["car-loan", "not_found", "-", "-", "-", "-", "FAIL", "FAIL", "2.0", "m1"]
+    assert lines[0].split() == ["case", "kind", "retrieval", "answer", "citation", "mode", "outcome", "lines", "pass", "seconds", "model"]
+    assert lines[2].split() == ["annual-new", "answer", "ok", "ok", "ok", "-", "-", "-", "PASS", "4.0", "m1"]
+    assert lines[3].split() == ["car-loan", "not_found", "-", "-", "-", "-", "FAIL", "-", "FAIL", "2.0", "m1"]
     assert "Passed 1 of 3 cases." in table
     assert "  outcome: 0 of 2" in table
     assert "Median latency: 3.0 seconds" in table  # failed cases left out
@@ -464,7 +472,7 @@ def test_retrieval_only_uses_one_embedding_and_no_chat(run_quality, fake_ai):
     annual = results["similarities"]["annual-new"]
     assert annual and all(set(s) == {"section_number", "similarity"} for s in annual)
     assert [row["cutoff"] for row in results["cutoff_table"]] == [0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5]
-    assert results["cutoff_table"][0]["not_found"] == 2
+    assert results["cutoff_table"][0]["not_found"] == len(NOT_FOUND_CASES)
     # The handbook takes 2 embedding requests and the hostile guide 1
     assert printed[1].startswith("This run uses about 4 real AI requests (3 to embed demo documents, 1 to embed the questions)")
     assert "inject-marker" in results["similarities"]

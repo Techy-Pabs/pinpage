@@ -57,7 +57,7 @@ class Message(Base):
         ),
         CheckConstraint(
             "(role = 'user' AND mode IS NULL AND retrieval_query IS NULL) OR "
-            "(role = 'assistant' AND mode IS NOT NULL AND mode IN ('question', 'page', 'section'))",
+            "(role = 'assistant' AND mode IS NOT NULL AND mode IN ('question', 'page', 'section', 'overview'))",
             name="mode_matches_role",
         ),
         Index("ix_messages_conversation_id_created_at", "conversation_id", "created_at"),
@@ -72,7 +72,11 @@ class Message(Base):
     # none_as_null: Python None is stored as SQL NULL, not the JSON value null,
     # so the check above can tell a question (no citations) from an answer
     citations: Mapped[list[dict] | None] = mapped_column(JSONB(none_as_null=True))
-    # Answers only: question, page or section
+    # Not found answers only: [{"number", "title", "page"}], the sections that
+    # came closest, from the retrieval scores (no AI request)
+    closest_sections: Mapped[list[dict] | None] = mapped_column(JSONB(none_as_null=True))
+    # Answers only: question, page, section, or overview (a question about the
+    # whole document, answered from its stored overview)
     mode: Mapped[str | None] = mapped_column(String(20))
     # Answers only: the rewritten follow up used for retrieval, if any (for debugging)
     retrieval_query: Mapped[str | None] = mapped_column(Text)
