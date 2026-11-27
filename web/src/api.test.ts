@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   API_URL,
   ApiError,
+  getOverview,
   getToken,
   getUsage,
   register,
+  retryOverview,
   safeNext,
   setSessionEndedHandler,
   setToken,
@@ -70,6 +72,31 @@ describe("requests", () => {
       `${API_URL}/auth/login`,
     ]);
     expect(getToken()).toBe("fresh");
+  });
+});
+
+describe("the overview", () => {
+  it("is read from GET /documents/{id}/overview and written again with POST .../retry", async () => {
+    const writing = { status: "writing", points: [], sections: [], questions: [], error_code: null };
+    const fetchMock = mockFetch({ status: 200, body: writing }, { status: 202, body: writing });
+
+    expect(await getOverview("doc/1")).toEqual(writing);
+    expect(await retryOverview("doc/1")).toEqual(writing);
+
+    const calls = fetchMock.mock.calls as unknown as [string, RequestInit][];
+    expect(calls.map(([url, init]) => [init.method ?? "GET", url])).toEqual([
+      ["GET", `${API_URL}/documents/doc%2F1/overview`],
+      ["POST", `${API_URL}/documents/doc%2F1/overview/retry`],
+    ]);
+  });
+
+  it("turns a refused retry into an ApiError with its code", async () => {
+    mockFetch({ status: 409, body: errorBody("overview_retry_not_allowed", "Only an overview that is unavailable or missing can be written again.") });
+
+    const error = await caught(retryOverview("d1"));
+
+    expect(error.status).toBe(409);
+    expect(error.code).toBe("overview_retry_not_allowed");
   });
 });
 

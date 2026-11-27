@@ -108,7 +108,7 @@ export function waitLabel(question: string): string {
 
 /** What Summarise sends: by number when the API can match it ("section 4.1"),
     otherwise by title ("Summarise Annual leave"). */
-export function summariseRequest(section: Section): string {
+export function summariseRequest(section: Pick<Section, "number" | "title">): string {
   const number = section.number?.trim();
   if (number && /^\d{1,3}(?:\.\d{1,3})*$/.test(number)) return `Summarise section ${number}`;
   if (number && /^(section|chapter|part)\s+\S+$/i.test(number)) return `Summarise ${number.toLowerCase()}`;

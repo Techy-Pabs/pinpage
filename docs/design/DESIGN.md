@@ -52,6 +52,7 @@ Numbers in lists and tables use tabular figures.
 - Buttons: primary is solid ballpoint, 44 px. Secondary is ballpoint outline on white. Text buttons are underlined ballpoint. Destructive is solid examiner, used only in the inline delete confirm. Disabled is 40% opacity.
 - Status: Ready shows a green tick. Processing shows waiting text plus a 2 px progress line. Failed shows examiner text plus an icon and a recovery line.
 - States drawn: empty library (teaches the product, offers the sample handbook), new conversation (suggested questions as ballpoint text buttons), 503 (question kept, not counted, Ask again), 429 (input disabled, says when questions return and what still works), inline delete confirm (no modal).
+- Finding your way: a new conversation shows the overview as one entry under the page heading. It has the heading "What this handbook covers", its points marked like answer sentences (one mark per page), and "See each section" for the section lines. While it's being written it shows the waiting line "Writing an overview…". When it's unavailable or missing, it shows one ink-muted line with "Try again". The overview's questions replace the generic ones in "You could ask": the first 4 show, and "More questions" reveals the rest. A not found answer lists "Closest sections:" as ballpoint text buttons ("4 Leave policy, p. 10"); each opens that page and fills the box with its summary, unsent.
 - Focus: 2 px ballpoint outline, offset 2 px. Text selection uses ballpoint-tint.
 
 ## Copy

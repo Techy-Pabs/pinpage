@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { answerLines, markLabel, pageMark, sectionMark, type Segment } from "../answer";
-import type { Citation, Message } from "../api";
+import type { Citation, ClosestSection, Message } from "../api";
 
 /** What the sheet shows, oldest first. */
 export type Entry =
@@ -19,12 +19,14 @@ type SheetProps = {
   openMark: string | null;
   onOpenMark: (key: string, citation: Citation) => void;
   onAskAgain: (question: string, key: string) => void;
+  /** A closest section under a not found answer: open its page and fill the box */
+  onClosestSection: (section: ClosestSection) => void;
   asking: boolean;
   children?: ReactNode;
 };
 
 /** The ruled margin grid: 88 px (56 px on a phone), the margin rule, then the text. */
-const ROW = "grid grid-cols-[56px_minmax(0,1fr)] gap-x-[14px] md:grid-cols-[88px_minmax(0,1fr)] md:gap-x-6";
+export const ROW = "grid grid-cols-[56px_minmax(0,1fr)] gap-x-[14px] md:grid-cols-[88px_minmax(0,1fr)] md:gap-x-6";
 // The margin column; its rule is one line down the whole sheet (see AnswerSheet)
 const MARGIN = "";
 /** The margin rule: 1 px, unbroken, at the margin column's right edge. */
@@ -33,7 +35,35 @@ export const RULED =
 
 /** The answer sheet: each question in ballpoint, each answer sentence with
     its examiner's marks in the margin. Everything is plain text. */
-export function AnswerSheet({ entries, openMark, onOpenMark, onAskAgain, asking, children }: SheetProps) {
+/** Underlined ballpoint text buttons, 44 px tall (DESIGN.md: text buttons). */
+export const TEXT_BUTTON =
+  "inline-flex min-h-11 items-center text-left text-ballpoint underline decoration-ballpoint/40 underline-offset-[3px] transition-colors duration-150 hover:decoration-ballpoint disabled:cursor-not-allowed disabled:opacity-40";
+
+/** The waiting line: "…" in the margin, the words, and the 2 px line. */
+export function WaitingRow({ label }: { label: string }) {
+  return (
+    <div className={ROW} aria-busy="true">
+      <div className={`${MARGIN} pt-3 pr-2.5 text-right text-mark text-waiting`}>
+        <span aria-hidden="true">…</span>
+      </div>
+      <div className="pt-3">
+        <span className="flex w-56 max-w-full flex-col gap-1.5">
+          <span className="text-body font-medium text-waiting">{label}</span>
+          <span aria-hidden="true" className="relative block h-0.5 w-full overflow-hidden bg-rule">
+            <span className="absolute inset-y-0 left-0 w-1/3 bg-waiting motion-safe:animate-waiting" />
+          </span>
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** "4 Leave policy, p. 10", or "Leave policy, p. 10" without a number. */
+export function closestLabel(section: ClosestSection): string {
+  return `${section.number ? `${section.number} ` : ""}${section.title}, p. ${section.page}`;
+}
+
+export function AnswerSheet({ entries, openMark, onOpenMark, onAskAgain, onClosestSection, asking, children }: SheetProps) {
   if (entries.length === 0 && !children) return null;
   return (
     <div className={`flex flex-col ${RULED}`}>
@@ -52,23 +82,15 @@ export function AnswerSheet({ entries, openMark, onOpenMark, onAskAgain, asking,
             </div>
           )}
           {entry.kind === "answered" && (
-            <Answer answer={entry.answer} entryKey={entry.key} openMark={openMark} onOpenMark={onOpenMark} />
+            <Answer
+              answer={entry.answer}
+              entryKey={entry.key}
+              openMark={openMark}
+              onOpenMark={onOpenMark}
+              onClosestSection={onClosestSection}
+            />
           )}
-          {entry.kind === "pending" && (
-            <div className={ROW} aria-busy="true">
-              <div className={`${MARGIN} pt-3 pr-2.5 text-right text-mark text-waiting`}>
-                <span aria-hidden="true">…</span>
-              </div>
-              <div className="pt-3">
-                <span className="flex w-56 max-w-full flex-col gap-1.5">
-                  <span className="text-body font-medium text-waiting">{entry.label}</span>
-                  <span aria-hidden="true" className="relative block h-0.5 w-full overflow-hidden bg-rule">
-                    <span className="absolute inset-y-0 left-0 w-1/3 bg-waiting motion-safe:animate-waiting" />
-                  </span>
-                </span>
-              </div>
-            </div>
-          )}
+          {entry.kind === "pending" && <WaitingRow label={entry.label} />}
           {entry.kind === "failed" && (
             <div className={ROW}>
               <div className={MARGIN} />
@@ -99,16 +121,43 @@ type AnswerProps = {
   entryKey: string;
   openMark: string | null;
   onOpenMark: (key: string, citation: Citation) => void;
+  onClosestSection: (section: ClosestSection) => void;
 };
 
-function Answer({ answer, entryKey, openMark, onOpenMark }: AnswerProps) {
+function Answer({ answer, entryKey, openMark, onOpenMark, onClosestSection }: AnswerProps) {
   if (answer.outcome === "not_found") {
+    const closest = answer.closest_sections ?? [];
     return (
       <div className={ROW} data-outcome="not_found">
         <div className={`${MARGIN} pt-3 pr-2.5 text-right text-mark font-normal text-ink-muted`}>No page</div>
-        <p className="max-w-answer pt-3 text-answer-phone break-words whitespace-pre-wrap text-ink-muted md:text-answer">
-          {answer.content}
-        </p>
+        <div className="flex flex-col items-start pt-3">
+          <p className="max-w-answer text-answer-phone break-words whitespace-pre-wrap text-ink-muted md:text-answer">
+            {answer.content}
+          </p>
+          {closest.length > 0 && (
+            <div className="mt-3 flex flex-col items-start">
+              <p id={`${entryKey}-closest`} className="text-small font-medium text-ink-muted">
+                Closest sections:
+              </p>
+              <ul aria-labelledby={`${entryKey}-closest`} className="flex flex-col items-start">
+                {closest.map((section) => (
+                  <li key={`${section.number}:${section.title}:${section.page}`}>
+                    <button
+                      type="button"
+                      onClick={() => onClosestSection(section)}
+                      aria-label={`Open page ${section.page} and ask for a summary of ${
+                        section.number ? `section ${section.number}` : section.title
+                      }`}
+                      className={`${TEXT_BUTTON} text-body font-medium tabular`}
+                    >
+                      {closestLabel(section)}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
       </div>
     );
   }
@@ -135,6 +184,8 @@ function Answer({ answer, entryKey, openMark, onOpenMark }: AnswerProps) {
 
 type SegmentRowProps = {
   segment: Segment;
+  /** Shown in SemiBold before the text: an overview section's number and title */
+  lead?: string;
   segmentKey: string;
   openMark: string | null;
   onOpenMark: (key: string, citation: Citation) => void;
@@ -142,7 +193,7 @@ type SegmentRowProps = {
 
 /** One sentence (or run of text) and its marks. Hovering or focusing a mark
     tints that mark and the sentence together. */
-function SegmentRow({ segment, segmentKey, openMark, onOpenMark }: SegmentRowProps) {
+export function SegmentRow({ segment, lead, segmentKey, openMark, onOpenMark }: SegmentRowProps) {
   const [active, setActive] = useState(false);
   const tint = active ? "bg-examiner-tint" : "";
 
@@ -185,6 +236,7 @@ function SegmentRow({ segment, segmentKey, openMark, onOpenMark }: SegmentRowPro
       <p
         className={`max-w-answer self-start rounded-sheet py-1 text-answer-phone break-words whitespace-pre-wrap text-ink transition-colors duration-150 md:text-answer ${tint}`}
       >
+        {lead && <span className="block font-semibold">{lead}</span>}
         {segment.text}
       </p>
     </div>

@@ -6,28 +6,39 @@ import {
   askQuestion,
   getConversation,
   getDocument,
+  getOverview,
   getSections,
   getUsage,
   HOME,
   listConversations,
+  retryOverview,
   startConversation,
   type Citation,
+  type ClosestSection,
   type Conversation,
   type Message,
+  type Overview,
   type PinpageDocument,
   type Section,
   type Usage,
 } from "../api";
-import { AnswerSheet, RULED, type Entry } from "../components/AnswerSheet";
+import { AnswerSheet, ROW, RULED, TEXT_BUTTON, type Entry } from "../components/AnswerSheet";
 import { Composer } from "../components/Composer";
+import { OverviewEntry, type OverviewView } from "../components/OverviewEntry";
 import { PdfViewer, type ViewerTarget } from "../components/PdfViewer";
 import { SectionRail } from "../components/SectionRail";
 import { AlertIcon } from "../components/TextField";
 import { TopBar } from "../components/TopBar";
 import { formatTime } from "../format";
 import { useMediaQuery, WIDE } from "../useMediaQuery";
+import { MAX_POLL_FAILURES, POLL_MS } from "./Library";
 
 const NEW = "new";
+
+/** "You could ask" shows this many questions before "More questions". */
+export const QUESTIONS_SHOWN = 4;
+/** Polls of a writing overview before it says "Still writing" (5 minutes; its request's timeout is 240 s). */
+export const OVERVIEW_MAX_POLLS = 100;
 
 /** A document prepared with an embedding model Pinpage no longer uses (needs_reembedding). */
 const STALE_MESSAGE =
@@ -87,6 +98,15 @@ export function WorkspacePage() {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [openMark, setOpenMark] = useState<{ key: string; citation: Citation } | null>(null);
   const [announcement, setAnnouncement] = useState("");
+  // The overview: what the API said, why it can't be shown, and its Try again
+  const [overview, setOverview] = useState<Overview | null>(null);
+  const [overviewProblem, setOverviewProblem] = useState<"failed" | "stalled" | null>(null);
+  const [overviewBusy, setOverviewBusy] = useState(false);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
+  const [overviewTick, setOverviewTick] = useState(0);
+  const [moreQuestions, setMoreQuestions] = useState(false);
+  const overviewPolls = useRef(0);
+  const overviewFailures = useRef(0);
   const [railOpen, setRailOpen] = useState(false);
   // The PDF viewer: what to open, which page is showing, and (on a phone) the tabs
   const wide = useMediaQuery(WIDE);
@@ -122,9 +142,6 @@ export function WorkspacePage() {
     getDocument(documentId)
       .then((loaded) => {
         setDocument(loaded);
-        if (loaded.status === "ready" && loaded.needs_reembedding) {
-          setNotice({ message: STALE_MESSAGE, libraryLink: true });
-        }
         if (loaded.status !== "ready") {
           setPageError({ message: "This document isn't ready for questions yet. Check its status in the library.", libraryLink: true });
           return;
@@ -132,6 +149,7 @@ export function WorkspacePage() {
         getSections(documentId)
           .then(setSections)
           .catch((error) => setSectionsError(messageOf(error)));
+        loadOverview();
         listConversations(documentId)
           .then(setConversations)
           .catch((error) => !notFound(error) && setConversations([]));
@@ -147,6 +165,88 @@ export function WorkspacePage() {
       })
       .catch(() => setUsage(null));
   }, [documentId, notFound]);
+
+  // --- The overview ----------------------------------------------------------------------------------
+
+  function loadOverview() {
+    getOverview(documentId)
+      .then((loaded) => {
+        setOverview(loaded);
+        setOverviewProblem(null);
+      })
+      .catch((error: unknown) => {
+        if (error instanceof ApiError && error.status === 401) return;
+        setOverviewProblem("failed");
+      });
+  }
+
+  const overviewWriting = (overview?.status === "writing" || overview?.status === "pending") && overviewProblem === null;
+
+  // While it's being written: ask again every few seconds, until it's ready or the limit
+  useEffect(() => {
+    if (!overviewWriting) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (overviewPolls.current >= OVERVIEW_MAX_POLLS) {
+        setOverviewProblem("stalled");
+        return;
+      }
+      overviewPolls.current += 1;
+      getOverview(documentId)
+        .then((loaded) => {
+          if (cancelled) return;
+          overviewFailures.current = 0;
+          setOverview(loaded);
+          if (loaded.status === "ready") setAnnouncement("The overview is ready.");
+        })
+        .catch((error: unknown) => {
+          if (cancelled || (error instanceof ApiError && error.status === 401)) return;
+          overviewFailures.current += 1;
+          if (overviewFailures.current >= MAX_POLL_FAILURES) setOverviewProblem("failed");
+          else setOverviewTick((tick) => tick + 1);
+        });
+    }, POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [overviewWriting, overview, overviewTick, documentId]);
+
+  /** Try again (unavailable or missing: write it again; not fetched: fetch again) or Check again. */
+  async function overviewTryAgain() {
+    overviewPolls.current = 0;
+    overviewFailures.current = 0;
+    setOverviewError(null);
+    if (overviewProblem !== null) {
+      setOverviewProblem(null);
+      loadOverview();
+      return;
+    }
+    setOverviewBusy(true);
+    try {
+      setOverview(await retryOverview(documentId));
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) return;
+      if (error instanceof ApiError && error.code === "overview_retry_not_allowed") {
+        loadOverview(); // it changed meanwhile (being written, or ready)
+        return;
+      }
+      setOverviewError(messageOf(error));
+    } finally {
+      setOverviewBusy(false);
+    }
+  }
+
+  function overviewView(): OverviewView {
+    if (overviewProblem === "failed") return { kind: "not_ready", action: "reload" };
+    if (overviewProblem === "stalled") return { kind: "stalled" };
+    if (!overview) return { kind: "hidden" };
+    if (overview.status === "ready") return { kind: "ready", overview };
+    if (overview.status === "writing" || overview.status === "pending") return { kind: "writing" };
+    // Unavailable or missing: a document that needs preparing again can't have it rewritten yet (its notice says why)
+    if (document?.needs_reembedding) return { kind: "hidden" };
+    return { kind: "not_ready", action: "retry" };
+  }
 
   // The open conversation's messages
   useEffect(() => {
@@ -310,7 +410,20 @@ export function WorkspacePage() {
   /** A margin mark: open its first page in the viewer and mark the passage. */
   function openPage(key: string, citation: Citation) {
     setOpenMark({ key, citation });
-    setTarget({ page: citation.page_start, snippet: citation.snippet, id: ++targetId.current });
+    showPage(citation.page_start, citation.snippet);
+  }
+
+  /** A closest section: open its page (nothing to mark) and fill the box with its summary, unsent.
+      On a phone the Page tab shows; the filled box waits on the Answers tab. */
+  function openSectionPage(section: ClosestSection) {
+    setOpenMark(null);
+    setQuestion(summariseRequest(section));
+    showPage(section.page, null);
+    if (wide) setFocusComposer((n) => n + 1);
+  }
+
+  function showPage(page: number, snippet: string | null) {
+    setTarget({ page, snippet, id: ++targetId.current });
     setPdfWanted(true);
     if (!wide) {
       setTab("page");
@@ -337,6 +450,22 @@ export function WorkspacePage() {
   const entries = [...entriesFrom(messages), ...local];
   const canAsk = !asking && !limitReached && document?.status === "ready";
   const isNew = active === NEW && entries.length === 0;
+  // A document that needs preparing again says so for as long as it's open (opening a conversation doesn't clear it)
+  const shownNotice =
+    notice ?? (document?.status === "ready" && document.needs_reembedding ? { message: STALE_MESSAGE, libraryLink: true } : null);
+  const fromOverview = overview?.status === "ready" ? overview.questions : [];
+  const asks = fromOverview.length ? fromOverview : sections ? suggestions(sections) : [];
+  const askButton = (suggestion: string) => (
+    <li key={suggestion}>
+      <button
+        type="button"
+        onClick={() => fill(suggestion)}
+        className={`${TEXT_BUTTON} text-question-phone md:text-question`}
+      >
+        {suggestion}
+      </button>
+    </li>
+  );
 
   return (
     <div className="min-h-dvh bg-desk">
@@ -440,32 +569,51 @@ export function WorkspacePage() {
             )}
 
             {isNew && !loadingConversation && (
-              <div className={`grid grid-cols-[56px_minmax(0,1fr)] gap-x-[14px] md:grid-cols-[88px_minmax(0,1fr)] md:gap-x-6 ${RULED}`}>
-                <div />
-                <div className="flex flex-col gap-2 py-6">
-                  <h1 className="text-document-title text-ink">Ask {document.title} a question</h1>
-                  <p className="max-w-answer text-body text-ink-muted">
-                    Every answer is marked in the margin with the page and section it came from.
-                  </p>
-                  {sections && suggestions(sections).length > 0 && (
-                    <div className="mt-3 flex flex-col items-start">
-                      <h2 className="text-small font-medium text-ink-muted">You could ask</h2>
-                      <ul className="flex flex-col items-start">
-                        {suggestions(sections).map((suggestion) => (
-                          <li key={suggestion}>
-                            <button
-                              type="button"
-                              onClick={() => fill(suggestion)}
-                              className="inline-flex min-h-11 items-center text-left text-question-phone text-ballpoint underline decoration-ballpoint/40 underline-offset-[3px] hover:decoration-ballpoint md:text-question"
-                            >
-                              {suggestion}
-                            </button>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
+              <div className={`flex flex-col ${RULED}`}>
+                <div className={ROW}>
+                  <div />
+                  <div className="flex flex-col gap-2 py-6">
+                    <h1 className="text-document-title text-ink">Ask {document.title} a question</h1>
+                    <p className="max-w-answer text-body text-ink-muted">
+                      Every answer is marked in the margin with the page and section it came from.
+                    </p>
+                  </div>
                 </div>
+                <OverviewEntry
+                  view={overviewView()}
+                  openMark={openMark?.key ?? null}
+                  onOpenMark={openPage}
+                  onTryAgain={overviewTryAgain}
+                  busy={overviewBusy}
+                  error={overviewError}
+                />
+                {asks.length > 0 && (
+                  <div className={ROW}>
+                    <div />
+                    <div className="flex flex-col items-start pt-2 pb-6">
+                      <h2 id="you-could-ask" className="text-small font-medium text-ink-muted">You could ask</h2>
+                      <ul aria-labelledby="you-could-ask" className="flex flex-col items-start">
+                        {asks.slice(0, QUESTIONS_SHOWN).map(askButton)}
+                      </ul>
+                      {asks.length > QUESTIONS_SHOWN && (
+                        <>
+                          <ul id="more-questions" aria-labelledby="you-could-ask" hidden={!moreQuestions} className="flex flex-col items-start">
+                            {asks.slice(QUESTIONS_SHOWN).map(askButton)}
+                          </ul>
+                          <button
+                            type="button"
+                            aria-expanded={moreQuestions}
+                            aria-controls="more-questions"
+                            onClick={() => setMoreQuestions((open) => !open)}
+                            className={`${TEXT_BUTTON} text-body font-medium`}
+                          >
+                            {moreQuestions ? "Fewer questions" : "More questions"}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -474,18 +622,19 @@ export function WorkspacePage() {
               openMark={openMark?.key ?? null}
               onOpenMark={openPage}
               onAskAgain={(text, key) => ask(text, key)}
+              onClosestSection={openSectionPage}
               asking={asking}
             />
 
-            {notice && (
+            {shownNotice && (
               <div className="mb-4 ml-[70px] flex max-w-answer flex-col items-start gap-1 rounded-sheet bg-examiner-tint px-4 py-3 md:ml-[112px]" role="alert">
                 <p className="flex items-start gap-2 text-body text-ink">
                   <span className="text-examiner">
                     <AlertIcon />
                   </span>
-                  <span>{notice.message}</span>
+                  <span>{shownNotice.message}</span>
                 </p>
-                {notice.libraryLink && (
+                {shownNotice.libraryLink && (
                   <Link to={HOME} className="inline-flex h-11 items-center pl-6 text-body font-medium text-ballpoint underline">
                     Go to the library
                   </Link>

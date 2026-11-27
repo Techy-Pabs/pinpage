@@ -357,10 +357,16 @@ export type Message = {
   content: string;
   outcome: "answered" | "not_found" | null;
   citations: Citation[] | null;
-  mode: "question" | "page" | "section" | null;
+  // overview: a question about the whole document, answered from its stored overview (not counted)
+  mode: "question" | "page" | "section" | "overview" | null;
   retrieval_query: string | null;
+  /** Not found answers to questions: the closest sections, best first */
+  closest_sections?: ClosestSection[] | null;
   created_at: string;
 };
+
+/** A section near a question that wasn't found; page is where its closest excerpt starts. */
+export type ClosestSection = { number: string | null; title: string; page: number };
 
 export type ConversationDetail = Conversation & { messages: Message[] };
 
@@ -396,4 +402,28 @@ export type FileLink = { url: string; expires_in: number };
 
 export function getFileLink(documentId: string, signal?: AbortSignal): Promise<FileLink> {
   return request<FileLink>("GET", `/documents/${encodeURIComponent(documentId)}/file`, { signal });
+}
+
+// --- The overview ----------------------------------------------------------------------------------
+
+export type OverviewPoint = { text: string; citations: Citation[] };
+export type OverviewSection = { number: string | null; title: string; start_page: number; text: string; citations: Citation[] };
+
+/** GET /documents/{id}/overview. pending: the document isn't ready; writing;
+    ready; unavailable (it failed) and missing (never written) can be retried. */
+export type Overview = {
+  status: "pending" | "writing" | "ready" | "unavailable" | "missing";
+  points: OverviewPoint[];
+  sections: OverviewSection[];
+  questions: string[];
+  error_code: string | null;
+};
+
+export function getOverview(documentId: string, signal?: AbortSignal): Promise<Overview> {
+  return request<Overview>("GET", `/documents/${encodeURIComponent(documentId)}/overview`, { signal });
+}
+
+/** Writes an unavailable or missing overview again; resolves with status writing. */
+export function retryOverview(documentId: string): Promise<Overview> {
+  return request<Overview>("POST", `/documents/${encodeURIComponent(documentId)}/overview/retry`);
 }

@@ -1,9 +1,11 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Citation, Conversation, Message, PinpageDocument, Section } from "../api";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Citation, Conversation, Message, Overview, PinpageDocument, Section } from "../api";
 import { formatTime } from "../format";
 import { errorBody, mockApi, renderApp, USAGE } from "../test/helpers";
+import { POLL_MS } from "./Library";
+import { OVERVIEW_MAX_POLLS } from "./Workspace";
 import { setPdfPages } from "../test/reactPdfMock";
 
 const DOC = "11111111-1111-4111-8111-111111111111";
@@ -49,6 +51,8 @@ function answer(content: string, changes: Partial<Message> = {}): Message {
 
 type Routes = Parameters<typeof mockApi>[0];
 
+const MISSING: Overview = { status: "missing", points: [], sections: [], questions: [], error_code: null };
+
 /** The API for an open workspace: the document, its sections, these conversations, and their messages. */
 function workspaceApi(
   conversations: Conversation[],
@@ -58,6 +62,7 @@ function workspaceApi(
   const routes: Routes = {
     [`GET /documents/${DOC}`]: { status: 200, body: document },
     [`GET /documents/${DOC}/sections`]: { status: 200, body: sections },
+    [`GET /documents/${DOC}/overview`]: { status: 200, body: MISSING },
     [`GET /documents/${DOC}/conversations`]: { status: 200, body: conversations },
     "GET /usage": { status: 200, body: USAGE },
     ...extra,
@@ -180,7 +185,7 @@ describe("the answer sheet", () => {
 
     const sentence = await screen.findByText(/I couldn't find this in the document/);
     expect(sentence).toHaveClass("text-ink-muted");
-    expect(within(sentence.parentElement!).getByText("No page")).toHaveClass("text-ink-muted");
+    expect(within(sentence.closest<HTMLElement>("[data-outcome=not_found]")!).getByText("No page")).toHaveClass("text-ink-muted");
     expect(screen.queryByRole("button", { name: /^Open page/ })).toBeNull();
   });
 
@@ -595,5 +600,395 @@ describe("a document prepared with an earlier model", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(STALE);
     expect(box()).toHaveValue("How many days of leave?");
+  });
+});
+
+// --- Finding your way ---------------------------------------------------------------------------------
+
+describe("finding your way", () => {
+  const OVERVIEW = `GET /documents/${DOC}/overview`;
+  const RETRY = `POST /documents/${DOC}/overview/retry`;
+  const MESSAGES = `POST /conversations/${CONV}/messages`;
+  const pay = { page_start: 15, page_end: 15, section_number: "5.1", section_title: "Salary" };
+  const questions = [
+    "How many days of annual leave do new staff get?",
+    "When are salaries paid?",
+    "How much notice must staff give?",
+    "Who approves flexible working?",
+    "How long is probation?",
+    "What is the pension contribution?",
+  ];
+  const READY: Overview = {
+    status: "ready",
+    points: [
+      { text: "New staff get 20 days of annual leave.", citations: [cite("S1")] },
+      { text: "Salaries are paid on the 25th of each month.", citations: [cite("S1", pay)] },
+    ],
+    sections: [
+      { number: "4", title: "Leave", start_page: 10, text: "Annual, sick and family leave.", citations: [cite("S1")] },
+      { number: "5", title: "Pay", start_page: 15, text: "Salary dates, pension and expenses.", citations: [cite("S1", pay)] },
+    ],
+    questions,
+    error_code: null,
+  };
+  const WRITING: Overview = { ...MISSING, status: "writing" };
+  const UNAVAILABLE: Overview = { ...MISSING, status: "unavailable", error_code: "ai_unavailable" };
+  const viewerRoutes = {
+    [`GET /documents/${DOC}/file`]: { status: 200, body: { url: "https://r2.example.com/bucket/handbook.pdf?sig=1", expires_in: 300 } },
+    "GET /bucket/handbook.pdf": { status: 200, raw: new TextEncoder().encode("%PDF-1.7 sample") },
+  };
+  const heading = () => screen.queryByRole("heading", { name: "What this handbook covers" });
+  const tab = (name: RegExp) => screen.getByRole("tab", { name });
+  const rawBox = () => window.document.getElementById("question") as HTMLTextAreaElement;
+
+  function desktop() {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: true, media: query, addEventListener: () => undefined, removeEventListener: () => undefined,
+    }));
+  }
+
+  describe("the overview at the top of a new conversation", () => {
+    it("shows its points with their marks, and See each section reveals the section lines", async () => {
+      workspaceApi([], {}, { [OVERVIEW]: { status: 200, body: READY } });
+      const user = userEvent.setup();
+      await openWorkspace();
+
+      expect(await screen.findByRole("heading", { name: "What this handbook covers" })).toBeInTheDocument();
+      expect(screen.getByText("New staff get 20 days of annual leave.")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Open page 15, section 5.1" })).toHaveTextContent("p. 15");
+      // The page's heading comes first, the overview below it
+      const headings = screen.getAllByRole("heading").map((h) => h.textContent);
+      expect(headings.indexOf("Ask Lantern Hill handbook a question")).toBeLessThan(headings.indexOf("What this handbook covers"));
+
+      const toggle = screen.getByRole("button", { name: "See each section" });
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      expect(screen.queryByText("Annual, sick and family leave.")).not.toBeVisible();
+
+      await user.click(toggle);
+
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
+      expect(toggle).toHaveTextContent("Hide the sections");
+      expect(screen.getByText("Annual, sick and family leave.")).toBeVisible();
+      expect(screen.getByText("5 Pay")).toHaveClass("font-semibold");
+      expect(screen.getAllByRole("button", { name: "Open page 15, section 5.1" })).toHaveLength(2);
+
+      await user.click(toggle);
+      expect(toggle).toHaveTextContent("See each section");
+      expect(screen.queryByText("Annual, sick and family leave.")).not.toBeVisible();
+    });
+
+    it("a point's mark opens its page, on a phone in the Page tab", async () => {
+      setPdfPages(Array.from({ length: 24 }, (_, i) => [`Page ${i + 1} text.`]));
+      workspaceApi([], {}, { [OVERVIEW]: { status: 200, body: READY }, ...viewerRoutes });
+      const user = userEvent.setup();
+      await openWorkspace();
+
+      const mark = await screen.findByRole("button", { name: "Open page 15, section 5.1" });
+      await user.click(mark);
+
+      expect(tab(/^Page 15$/)).toHaveAttribute("aria-selected", "true");
+      await waitFor(() => expect(window.document.querySelector(".react-pdf__Page")?.getAttribute("data-page-number")).toBe("15"));
+    });
+
+    it("isn't shown once the conversation has questions", async () => {
+      workspaceApi([conversation(CONV, "Leave")], { [CONV]: [question("Leave?"), answer("Staff get 20 days [S1].")] }, {
+        [OVERVIEW]: { status: 200, body: READY },
+      });
+      await openWorkspace();
+
+      await screen.findByText("Staff get 20 days.");
+      expect(heading()).toBeNull();
+      expect(screen.queryByText("New staff get 20 days of annual leave.")).toBeNull();
+    });
+  });
+
+  describe("You could ask", () => {
+    it("shows the handbook's own first 4 questions, More questions the rest, and a click fills the box unsent", async () => {
+      const api = workspaceApi([], {}, { [OVERVIEW]: { status: 200, body: READY } });
+      const user = userEvent.setup();
+      await openWorkspace();
+
+      const list = await screen.findByRole("list", { name: "You could ask" });
+      expect(within(list).getAllByRole("button").map((b) => b.textContent)).toEqual(questions.slice(0, 4));
+      expect(screen.queryByRole("button", { name: "Summarise section 4" })).toBeNull(); // the generic ones are replaced
+      expect(screen.queryByRole("button", { name: questions[4] })).toBeNull();
+
+      const more = screen.getByRole("button", { name: "More questions" });
+      expect(more).toHaveAttribute("aria-expanded", "false");
+      expect(more).toHaveAttribute("aria-controls", "more-questions");
+
+      await user.click(more);
+
+      expect(more).toHaveAttribute("aria-expanded", "true");
+      expect(more).toHaveTextContent("Fewer questions");
+      expect(screen.getByRole("button", { name: questions[4] })).toBeVisible();
+      expect(screen.getByRole("button", { name: questions[5] })).toBeVisible();
+
+      await user.click(screen.getByRole("button", { name: questions[5] }));
+      expect(box()).toHaveValue(questions[5]);
+      expect(box()).toHaveFocus();
+      expect(api.count(`POST /documents/${DOC}/conversations`)).toBe(0);
+
+      await user.click(screen.getByRole("button", { name: "Fewer questions" }));
+      expect(screen.queryByRole("button", { name: questions[4] })).toBeNull();
+    });
+
+    it("has no More questions button for 4 or fewer", async () => {
+      workspaceApi([], {}, { [OVERVIEW]: { status: 200, body: { ...READY, questions: questions.slice(0, 4) } } });
+      await openWorkspace();
+
+      await screen.findByRole("button", { name: questions[3] });
+      expect(screen.queryByRole("button", { name: "More questions" })).toBeNull();
+    });
+
+    it.each([
+      ["writing", WRITING],
+      ["unavailable", UNAVAILABLE],
+      ["missing", MISSING],
+      ["ready without questions", { ...READY, questions: [] }],
+    ])("keeps the generic questions when the overview is %s", async (_, body) => {
+      workspaceApi([], {}, { [OVERVIEW]: { status: 200, body } });
+      await openWorkspace();
+
+      expect(await screen.findByRole("button", { name: "Summarise section 4" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "What does page 10 say?" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "More questions" })).toBeNull();
+    });
+  });
+
+  describe("an overview that is being written", () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const settle = () => act(() => vi.advanceTimersByTimeAsync(0));
+    const tick = () => act(() => vi.advanceTimersByTimeAsync(POLL_MS));
+    async function open() {
+      renderApp(`/documents/${DOC}`);
+      for (let i = 0; i < 6; i++) await settle();
+    }
+
+    it("shows the waiting line and checks again until it's ready", async () => {
+      const api = workspaceApi([], {}, { [OVERVIEW]: [{ status: 200, body: WRITING }, { status: 200, body: WRITING }, { status: 200, body: READY }] });
+      await open();
+
+      expect(heading()).toBeInTheDocument();
+      expect(screen.getByText("Writing an overview…").closest("[role=status]")).toBeInTheDocument();
+      expect(api.count(OVERVIEW)).toBe(1);
+
+      await tick();
+      expect(api.count(OVERVIEW)).toBe(2);
+      expect(screen.getByText("Writing an overview…")).toBeInTheDocument();
+
+      await tick();
+      expect(api.count(OVERVIEW)).toBe(3);
+      expect(screen.getByText("New staff get 20 days of annual leave.")).toBeInTheDocument();
+      expect(screen.queryByText("Writing an overview…")).toBeNull();
+      expect(screen.getByText("The overview is ready.")).toBeInTheDocument(); // read out
+
+      await tick();
+      expect(api.count(OVERVIEW)).toBe(3); // ready: no more checks
+    });
+
+    it("stops after 3 failed checks in a row, and Try again fetches it again", async () => {
+      const api = workspaceApi([], {}, {
+        [OVERVIEW]: [
+          { status: 200, body: WRITING }, { status: 500 }, { status: 500 }, { status: 500 }, { status: 200, body: READY },
+        ],
+      });
+      await open();
+
+      for (let i = 0; i < 3; i++) await tick();
+      expect(api.count(OVERVIEW)).toBe(4);
+      expect(screen.getByText("An overview of this handbook isn't ready.")).toBeInTheDocument();
+      await tick();
+      expect(api.count(OVERVIEW)).toBe(4); // stopped
+
+      await act(async () => screen.getByRole("button", { name: "Try again" }).click());
+      for (let i = 0; i < 3; i++) await settle();
+
+      expect(api.count(OVERVIEW)).toBe(5);
+      expect(api.count(RETRY)).toBe(0); // fetched again, not rewritten
+      expect(screen.getByText("New staff get 20 days of annual leave.")).toBeInTheDocument();
+    });
+
+    it("says it's still writing after 5 minutes of checks, and Check again checks", async () => {
+      const api = workspaceApi([], {}, { [OVERVIEW]: { status: 200, body: WRITING } });
+      await open();
+
+      for (let i = 0; i <= OVERVIEW_MAX_POLLS; i++) await tick();
+
+      expect(api.count(OVERVIEW)).toBe(OVERVIEW_MAX_POLLS + 1);
+      expect(screen.getByText("Still writing the overview.")).toBeInTheDocument();
+      expect(screen.queryByText("Writing an overview…")).toBeNull();
+
+      await act(async () => screen.getByRole("button", { name: "Check again" }).click());
+      for (let i = 0; i < 3; i++) await settle();
+
+      expect(api.count(OVERVIEW)).toBe(OVERVIEW_MAX_POLLS + 2);
+      expect(screen.getByText("Writing an overview…")).toBeInTheDocument();
+    });
+  });
+
+  describe("an overview that is unavailable or missing", () => {
+    it.each([["unavailable", UNAVAILABLE], ["missing", MISSING]])(
+      "%s: a plain line, and Try again writes it again",
+      async (_, body) => {
+        const api = workspaceApi([], {}, { [OVERVIEW]: { status: 200, body }, [RETRY]: { status: 202, body: WRITING } });
+        const user = userEvent.setup();
+        await openWorkspace();
+
+        expect((await screen.findByText("An overview of this handbook isn't ready.")).closest("p")).toHaveClass("text-ink-muted");
+        expect(heading()).toBeNull();
+
+        await user.click(screen.getByRole("button", { name: "Try again" }));
+
+        expect(api.count(RETRY)).toBe(1);
+        expect(await screen.findByText("Writing an overview…")).toBeInTheDocument();
+        expect(screen.queryByText("An overview of this handbook isn't ready.")).toBeNull();
+      },
+    );
+
+    it("fetches it again when the retry is refused because it changed meanwhile", async () => {
+      const api = workspaceApi([], {}, {
+        [OVERVIEW]: [{ status: 200, body: UNAVAILABLE }, { status: 200, body: READY }],
+        [RETRY]: { status: 409, body: errorBody("overview_retry_not_allowed", "Only an overview that is unavailable or missing can be written again.") },
+      });
+      const user = userEvent.setup();
+      await openWorkspace();
+
+      await user.click(await screen.findByRole("button", { name: "Try again" }));
+
+      expect(await screen.findByText("New staff get 20 days of annual leave.")).toBeInTheDocument();
+      expect(api.count(OVERVIEW)).toBe(2);
+    });
+
+    it("keeps the line and says what went wrong when the retry fails", async () => {
+      workspaceApi([], {}, {
+        [OVERVIEW]: { status: 200, body: UNAVAILABLE },
+        [RETRY]: { status: 500 },
+      });
+      const user = userEvent.setup();
+      await openWorkspace();
+
+      await user.click(await screen.findByRole("button", { name: "Try again" }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Pinpage had a problem on its side. Try again in a moment.");
+      expect(screen.getByText("An overview of this handbook isn't ready.")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+    });
+
+    it("offers no Try again for a document that needs preparing again, whose notice stays up", async () => {
+      workspaceApi([], {}, {
+        [`GET /documents/${DOC}`]: { status: 200, body: { ...document, needs_reembedding: true } },
+        [OVERVIEW]: { status: 200, body: UNAVAILABLE },
+      });
+      await openWorkspace();
+
+      await screen.findByRole("button", { name: "Summarise section 4" }); // conversations and sections loaded
+      expect(screen.getByRole("alert")).toHaveTextContent("prepared with an earlier model");
+      expect(screen.queryByText("An overview of this handbook isn't ready.")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    });
+  });
+
+  describe("a broad answer", () => {
+    it("looks like any answer, a mark on each line, and the usage line keeps its count", async () => {
+      const broad = answer("New staff get 20 days of annual leave. [S1]\nSalaries are paid on the 25th. [S2]", {
+        mode: "overview",
+        citations: [cite("S1"), cite("S2", pay)],
+      });
+      workspaceApi([conversation(CONV, "Key points")], { [CONV]: [] }, { [MESSAGES]: { status: 201, body: broad } });
+      await openWorkspace();
+      await waitFor(() => expect(usageLine()).toHaveTextContent("12 of 20 questions left today"));
+
+      await type("What are the most important things in this handbook?");
+
+      const sheet = await screen.findByText("Salaries are paid on the 25th.");
+      expect(sheet.closest("[data-mode]")).toHaveAttribute("data-mode", "overview");
+      expect(screen.getByRole("button", { name: "Open page 10, section 4.1" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Open page 15, section 5.1" })).toBeInTheDocument();
+      await waitFor(() => expect(usageLine()).toHaveTextContent("12 of 20 questions left today"));
+    });
+  });
+
+  describe("not found, with the closest sections", () => {
+    const NOT_FOUND = "I couldn't find this in the document. Try rephrasing, or ask about a specific section.";
+    const notFound = (closest: Message["closest_sections"]) =>
+      answer(NOT_FOUND, { outcome: "not_found", citations: [], closest_sections: closest });
+    const closest = [
+      { number: "4", title: "Leave policy", page: 10 },
+      { number: null, title: "Benefits", page: 16 },
+    ];
+
+    it("lists them under the sentence as ballpoint buttons", async () => {
+      workspaceApi([conversation(CONV, "Gym")], { [CONV]: [question("Is there a gym?"), notFound(closest)] });
+      await openWorkspace();
+
+      const list = await screen.findByRole("list", { name: "Closest sections:" });
+      const buttons = within(list).getAllByRole("button");
+      expect(buttons.map((b) => b.textContent)).toEqual(["4 Leave policy, p. 10", "Benefits, p. 16"]);
+      expect(buttons[0]).toHaveAccessibleName("Open page 10 and ask for a summary of section 4");
+      expect(buttons[1]).toHaveAccessibleName("Open page 16 and ask for a summary of Benefits");
+      expect(buttons[0]).toHaveClass("text-ballpoint");
+      expect(screen.getByText("No page")).toBeInTheDocument();
+    });
+
+    it("on a phone, a click opens that page in the Page tab and fills the box unsent", async () => {
+      setPdfPages(Array.from({ length: 24 }, (_, i) => [`Page ${i + 1} text.`]));
+      const api = workspaceApi([conversation(CONV, "Gym")], { [CONV]: [question("Is there a gym?"), notFound(closest)] }, viewerRoutes);
+      const user = userEvent.setup();
+      await openWorkspace();
+
+      await user.click(await screen.findByRole("button", { name: "Open page 10 and ask for a summary of section 4" }));
+
+      expect(tab(/^Page 10$/)).toHaveAttribute("aria-selected", "true");
+      await waitFor(() => expect(window.document.querySelector(".react-pdf__Page")?.getAttribute("data-page-number")).toBe("10"));
+      expect(rawBox()).toHaveValue("Summarise section 4");
+      expect(rawBox()).not.toHaveFocus(); // no keyboard over the page
+      expect(api.count(MESSAGES)).toBe(0);
+
+      await user.click(tab(/^Answers$/));
+      expect(box()).toHaveValue("Summarise section 4");
+    });
+
+    it("on a wide screen, a click shows the page and puts the summary in the focused box", async () => {
+      desktop();
+      setPdfPages(Array.from({ length: 24 }, (_, i) => [`Page ${i + 1} text.`]));
+      const api = workspaceApi([conversation(CONV, "Gym")], { [CONV]: [question("Is there a gym?"), notFound(closest)] }, viewerRoutes);
+      const user = userEvent.setup();
+      await openWorkspace();
+
+      await user.click(await screen.findByRole("button", { name: "Open page 16 and ask for a summary of Benefits" }));
+
+      await waitFor(() => expect(window.document.querySelector(".react-pdf__Page")?.getAttribute("data-page-number")).toBe("16"));
+      expect(box()).toHaveValue("Summarise Benefits");
+      expect(box()).toHaveFocus();
+      expect(api.count(MESSAGES)).toBe(0);
+    });
+
+    it.each([[null], [[]]])("shows no list when there are none (%j)", async (none) => {
+      workspaceApi([conversation(CONV, "Gym")], { [CONV]: [question("Is there a gym?"), notFound(none)] });
+      await openWorkspace();
+
+      await screen.findByText(NOT_FOUND);
+      expect(screen.queryByText("Closest sections:")).toBeNull();
+    });
+  });
+});
+
+describe("an overview line's marks", () => {
+  it("shows one mark per page, the first citation there", async () => {
+    const { onePerPage } = await import("../components/OverviewEntry");
+    const heading = cite("S1", { section_number: "4", section_title: "Leave" });
+    const later = cite("S2", { section_number: "4.2" });
+    const range = cite("S3", { page_start: 10, page_end: 11, section_number: "4.4" });
+    const next = cite("S4", { page_start: 11, page_end: 11, section_number: "4.5" });
+
+    expect(onePerPage([heading, later, range, next])).toEqual([heading, next]);
+    expect(onePerPage([])).toEqual([]);
   });
 });
