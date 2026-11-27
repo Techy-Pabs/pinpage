@@ -2,8 +2,8 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { errorBody, mockApi } from "../test/helpers";
-import { setPdfPages } from "../test/reactPdfMock";
-import { PdfViewer, type ViewerTarget } from "./PdfViewer";
+import { renders, setPdfPages } from "../test/reactPdfMock";
+import { MIN_WIDTH_CHANGE, PdfViewer, type ViewerTarget } from "./PdfViewer";
 
 const DOC = "11111111-1111-4111-8111-111111111111";
 const LINK_PATH = `GET /documents/${DOC}/file`;
@@ -184,5 +184,75 @@ describe("the signed link", () => {
     viewer();
 
     expect(await screen.findByText(/The PDF couldn't be downloaded/)).toBeInTheDocument();
+  });
+});
+
+describe("fitting the page to the column", () => {
+  /** A ResizeObserver the test drives: report(width) is what the browser would send. */
+  function controlledResize() {
+    let callback: ResizeObserverCallback = () => undefined;
+    let target: Element | null = null;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(cb: ResizeObserverCallback) {
+          callback = cb;
+        }
+        observe(element: Element) {
+          target = element;
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    return {
+      frame: () => target as HTMLElement,
+      report: (width: number) =>
+        act(async () => callback([{ target: target!, contentRect: { width } } as unknown as ResizeObserverEntry], {} as ResizeObserver)),
+    };
+  }
+
+  it("keeps the scrollbar's space, so a scrollbar appearing can't narrow the page", async () => {
+    const resize = controlledResize();
+    mockApi({ [LINK_PATH]: link(), [FILE_PATH]: PDF() });
+    viewer();
+
+    await screen.findByText("A sample page.");
+    expect(resize.frame()).toHaveClass("overflow-y-auto", "[scrollbar-gutter:stable]");
+  });
+
+  it("doesn't re-render the page while the width stays steady, or moves by a few pixels", async () => {
+    const resize = controlledResize();
+    mockApi({ [LINK_PATH]: link(), [FILE_PATH]: PDF() });
+    viewer();
+    await screen.findByText("A sample page.");
+
+    await resize.report(420);
+    const settled = renders.length;
+    expect(renders.at(-1)).toEqual({ page: 1, width: 396 }); // 420 less the page's padding
+
+    for (const width of [420, 420.4, 418, 421, 420, 417 + MIN_WIDTH_CHANGE - 1]) await resize.report(width);
+    expect(renders.length).toBe(settled);
+
+    // The old loop's two widths, 15 px apart (a scrollbar), alternating: once the frame
+    // keeps the gutter this can't happen, but each real change still redraws only once
+    await resize.report(405);
+    expect(renders.length).toBe(settled + 1);
+    expect(renders.at(-1)).toEqual({ page: 1, width: 381 });
+    await resize.report(405);
+    await resize.report(406);
+    expect(renders.length).toBe(settled + 1);
+  });
+
+  it("follows a real change in the column's width", async () => {
+    const resize = controlledResize();
+    mockApi({ [LINK_PATH]: link(), [FILE_PATH]: PDF() });
+    viewer();
+    await screen.findByText("A sample page.");
+
+    await resize.report(520);
+    await resize.report(300);
+
+    expect(renders.at(-1)).toEqual({ page: 1, width: 276 });
   });
 });

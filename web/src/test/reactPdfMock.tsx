@@ -6,6 +6,8 @@ import { useEffect, type ReactNode } from "react";
 
 let pages: string[][] = [["A sample page."]];
 export const rendered: number[] = [];
+/** Every render of a page, with the width it was drawn at (react-pdf redraws when either changes). */
+export const renders: { page: number; width: number | undefined }[] = [];
 
 /** The pages the fake PDF has: each page is its text-layer spans, in order. */
 export function setPdfPages(next: string[][]) {
@@ -15,6 +17,7 @@ export function setPdfPages(next: string[][]) {
 export function resetPdf() {
   pages = [["A sample page."]];
   rendered.length = 0;
+  renders.length = 0;
 }
 
 export const pdfjs = { GlobalWorkerOptions: { workerSrc: "" } };
@@ -35,13 +38,14 @@ export function Document({ file, onLoadSuccess, onLoadError, children }: Documen
   return <div className="react-pdf__Document">{children}</div>;
 }
 
-type PageProps = { pageNumber: number; onRenderTextLayerSuccess?: () => void; className?: string };
+type PageProps = { pageNumber: number; width?: number; onRenderTextLayerSuccess?: () => void; className?: string };
 
-export function Page({ pageNumber, onRenderTextLayerSuccess }: PageProps) {
+export function Page({ pageNumber, width, onRenderTextLayerSuccess }: PageProps) {
   useEffect(() => {
     rendered.push(pageNumber);
+    renders.push({ page: pageNumber, width });
     onRenderTextLayerSuccess?.();
-  }, [pageNumber]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [pageNumber, width]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="react-pdf__Page" data-page-number={pageNumber}>
       <div className="react-pdf__Page__textContent">

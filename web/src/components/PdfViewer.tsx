@@ -15,6 +15,9 @@ export const LINK_MARGIN_MS = 30_000;
 
 /** What to open: a page, and the snippet of the passage to mark on it. id
     changes on every click, so the same mark can be opened again. */
+/** Width changes smaller than this (px) don't re-render the page. */
+export const MIN_WIDTH_CHANGE = 4;
+
 export type ViewerTarget = { page: number; snippet: string | null; id: number };
 
 type Phase =
@@ -144,13 +147,20 @@ export function PdfViewer({
   useEffect(() => () => controller.current?.abort(), []);
 
   // --- Fitting the page to the column -------------------------------------------------------------
+  //
+  // The frame keeps its scrollbar's space (scrollbar-gutter: stable), so a
+  // scrollbar appearing doesn't narrow it. Without that, a page that only
+  // just overflows looped: scrollbar, narrower page, no scrollbar, wider
+  // page, every frame. Changes of a few pixels are ignored too, so nothing
+  // else can start that loop.
 
   useEffect(() => {
     const element = frame.current;
     if (!element || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(([entry]) => {
       const available = Math.floor(entry.contentRect.width);
-      if (available > 0) setWidth(available);
+      if (available <= 0) return;
+      setWidth((current) => (Math.abs(available - current) < MIN_WIDTH_CHANGE ? current : available));
     });
     observer.observe(element);
     return () => observer.disconnect();
@@ -264,7 +274,7 @@ export function PdfViewer({
         </p>
       )}
 
-      <div ref={frame} className="min-h-[20rem] overflow-y-auto md:max-h-[calc(100dvh-10rem)]">
+      <div ref={frame} className="min-h-[20rem] overflow-y-auto [scrollbar-gutter:stable] md:max-h-[calc(100dvh-10rem)]">
         {busy && (
           <div className="flex flex-col gap-1.5 px-5 py-8" role="status">
             <span className="text-body font-medium text-waiting">
