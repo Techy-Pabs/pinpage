@@ -119,6 +119,14 @@ export function workedLines(content: string, citations: Citation[] | null): Work
 
 // --- Marks --------------------------------------------------------------------------------------------
 
+/** An overview line can cite many passages (a section line cites every
+    subsection it covers). Its margin shows one mark per page instead: the
+    first citation there, so the marks never stack far below the line. */
+export function onePerPage(citations: Citation[]): Citation[] {
+  const seen = new Set<number>();
+  return citations.filter((citation) => !seen.has(citation.page_start) && seen.add(citation.page_start));
+}
+
 /** "p. 10", or "pp. 10–11" for a range. */
 export function pageMark(citation: Citation): string {
   return citation.page_start === citation.page_end

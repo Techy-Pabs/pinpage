@@ -183,6 +183,7 @@ The page and document limits are low on purpose, to protect the free daily AI re
 ```sh
 docker compose run --rm --build tests
 cd web && npm test        # the frontend
+cd web && npm run lint    # ESLint: TypeScript and React hooks rules, no warnings allowed
 ```
 
 Tests use a separate database (`pinpage_test`), created automatically and emptied before every test. Test PDFs are made inside the tests, so no real documents live in the repo. GitHub Actions runs the same command on every push, using only the placeholder values in `.env.example`.

@@ -17,7 +17,7 @@ export function RegisterPage() {
         newPassword
         onSubmit={async (email, password) => {
           await register(email, password);
-          navigate(HOME, { replace: true });
+          await navigate(HOME, { replace: true });
         }}
         footer={
           <>

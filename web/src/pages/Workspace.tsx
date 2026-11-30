@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState, type KeyboardEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { suggestions, summariseRequest, waitLabel } from "../answer";
 import {
@@ -130,13 +130,25 @@ export function WorkspacePage() {
   const notFound = useCallback(
     (error: unknown) => {
       if (error instanceof ApiError && error.status === 404) {
-        navigate(HOME, { replace: true });
+        void navigate(HOME, { replace: true });
         return true;
       }
       return false;
     },
     [navigate],
   );
+
+  const loadOverview = useCallback(() => {
+    getOverview(documentId)
+      .then((loaded) => {
+        setOverview(loaded);
+        setOverviewProblem(null);
+      })
+      .catch((error: unknown) => {
+        if (error instanceof ApiError && error.status === 401) return;
+        setOverviewProblem("failed");
+      });
+  }, [documentId]);
 
   useEffect(() => {
     getDocument(documentId)
@@ -164,21 +176,9 @@ export function WorkspacePage() {
         if (loaded.questions_used_today >= loaded.questions_per_day) setLimitReached(true);
       })
       .catch(() => setUsage(null));
-  }, [documentId, notFound]);
+  }, [documentId, notFound, loadOverview]);
 
   // --- The overview ----------------------------------------------------------------------------------
-
-  function loadOverview() {
-    getOverview(documentId)
-      .then((loaded) => {
-        setOverview(loaded);
-        setOverviewProblem(null);
-      })
-      .catch((error: unknown) => {
-        if (error instanceof ApiError && error.status === 401) return;
-        setOverviewProblem("failed");
-      });
-  }
 
   const overviewWriting = (overview?.status === "writing" || overview?.status === "pending") && overviewProblem === null;
 
@@ -249,14 +249,19 @@ export function WorkspacePage() {
   }
 
   // The open conversation's messages
+  const conversationsLoaded = conversations !== null;
+  const conversationGone = useEffectEvent(() => setParams({}, { replace: true })); // open the newest instead
   useEffect(() => {
-    if (conversations === null) return;
+    if (!conversationsLoaded) return;
     // Just created by its first question, which is still on the sheet: nothing to load
     if (createdHere.current === active) return;
     setLocal([]);
     setNotice(null);
     setOpenMark(null);
     if (active === NEW) {
+      // Switching to a new conversation clears the sheet here, next to the load the
+      // other branch starts, so the check above stays in one place
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setMessages([]);
       return;
     }
@@ -267,14 +272,14 @@ export function WorkspacePage() {
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
         if (error instanceof ApiError && error.status === 404) {
-          setParams({}, { replace: true }); // gone: open the newest instead
+          conversationGone();
           return;
         }
         setNotice({ message: messageOf(error), libraryLink: false });
       })
       .finally(() => !controller.signal.aborted && setLoadingConversation(false));
     return () => controller.abort();
-  }, [active, conversations === null]);
+  }, [active, conversationsLoaded]);
 
   // Leaving the page stops waiting for an answer (the server still finishes it)
   useEffect(() => () => askController.current?.abort(), []);
@@ -389,7 +394,8 @@ export function WorkspacePage() {
     }
   }
 
-  function openConversation(id: string | typeof NEW) {
+  /** id: a conversation, or NEW */
+  function openConversation(id: string) {
     if (id === active) return;
     stopWaiting();
     createdHere.current = null;
@@ -545,7 +551,7 @@ export function WorkspacePage() {
             canAsk={canAsk}
             onSummarise={(section) => {
               setRailOpen(false);
-              ask(summariseRequest(section));
+              void ask(summariseRequest(section));
             }}
             onNewConversation={() => openConversation(NEW)}
             onOpenConversation={openConversation}
@@ -583,7 +589,7 @@ export function WorkspacePage() {
                   view={overviewView()}
                   openMark={openMark?.key ?? null}
                   onOpenMark={openPage}
-                  onTryAgain={overviewTryAgain}
+                  onTryAgain={() => void overviewTryAgain()}
                   busy={overviewBusy}
                   error={overviewError}
                 />
@@ -621,7 +627,7 @@ export function WorkspacePage() {
               entries={entries}
               openMark={openMark?.key ?? null}
               onOpenMark={openPage}
-              onAskAgain={(text, key) => ask(text, key)}
+              onAskAgain={(text, key) => void ask(text, key)}
               onClosestSection={openSectionPage}
               asking={asking}
             />
@@ -647,7 +653,7 @@ export function WorkspacePage() {
                 ref={composer}
                 value={question}
                 onChange={setQuestion}
-                onAsk={() => ask(question)}
+                onAsk={() => void ask(question)}
                 asking={asking}
                 limitNote={limitReached ? limitNoteFor(usage) : null}
                 usage={usage}

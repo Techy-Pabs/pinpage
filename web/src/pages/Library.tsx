@@ -13,7 +13,8 @@ import {
   type PinpageDocument,
   type Usage,
 } from "../api";
-import { StatusCell, stageLabel, Waiting } from "../components/StatusCell";
+import { StatusCell, Waiting } from "../components/StatusCell";
+import { stageLabel } from "../stages";
 import { AlertIcon } from "../components/TextField";
 import { TopBar } from "../components/TopBar";
 import { UploadButton } from "../components/UploadButton";
@@ -32,7 +33,7 @@ function messageOf(error: unknown): string {
 }
 
 /** The browser's own check, with the server's limits. Null: send it. */
-export function checkFile(file: File, limits: Limits): string | null {
+function checkFile(file: File, limits: Limits): string | null {
   const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
   if (!isPdf) return `“${file.name}” isn't a PDF. Choose a PDF file.`;
   if (file.size > limits.max_upload_mb * 1024 * 1024) {
@@ -45,7 +46,7 @@ function existingDocument(error: unknown): Notice["existing"] {
   if (!(error instanceof ApiError) || error.code !== "duplicate_document") return undefined;
   const existing = error.extra.existing_document as { id?: unknown; status?: unknown } | undefined;
   if (typeof existing?.id !== "string") return undefined;
-  return { id: existing.id, status: String(existing.status ?? "") };
+  return { id: existing.id, status: typeof existing.status === "string" ? existing.status : "" };
 }
 
 export function LibraryPage() {
@@ -65,7 +66,8 @@ export function LibraryPage() {
 
   const uploadButton = useRef<HTMLButtonElement>(null);
   const deleteButtons = useRef(new Map<string, HTMLButtonElement>());
-  const focusAfterRender = useRef<string | "upload" | null>(null);
+  // A document id whose row takes focus next, or "upload" for the upload button
+  const focusAfterRender = useRef<string | null>(null);
   const failures = useRef(0);
   const uploadKey = useRef(0);
 
@@ -202,11 +204,15 @@ export function LibraryPage() {
         return;
       }
     }
-    const list = documents ?? [];
-    const index = list.findIndex((d) => d.id === document.id);
-    const next = list[index + 1] ?? list[index - 1];
-    focusAfterRender.current = next ? next.id : "upload";
-    setDocuments(list.filter((d) => d.id !== document.id));
+    // The list as it is now, not as it was when the delete started: an upload or a
+    // status check may have changed it while the request was out
+    setDocuments((current) => {
+      const list = current ?? [];
+      const index = list.findIndex((d) => d.id === document.id);
+      const next = list[index + 1] ?? list[index - 1];
+      focusAfterRender.current = next ? next.id : "upload";
+      return list.filter((d) => d.id !== document.id);
+    });
     setConfirming(null);
     setBusy(({ [document.id]: _, ...rest }) => rest);
     setAnnouncement(`${document.title} deleted.`);
@@ -227,7 +233,7 @@ export function LibraryPage() {
           </div>
           {!empty && (
             <div className="flex flex-col gap-1.5 sm:items-end">
-              <UploadButton ref={uploadButton} onFile={upload} />
+              <UploadButton ref={uploadButton} onFile={(file) => void upload(file)} />
               <LimitsLine limits={limits} />
             </div>
           )}
@@ -308,7 +314,7 @@ export function LibraryPage() {
               </button>
             </div>
           )}
-          {empty && <EmptyLibrary uploadButton={<UploadButton ref={uploadButton} onFile={upload} />} limits={limits} />}
+          {empty && <EmptyLibrary uploadButton={<UploadButton ref={uploadButton} onFile={(file) => void upload(file)} />} limits={limits} />}
           {documents !== null && !empty && (
             <div
               role="region"
@@ -351,7 +357,7 @@ export function LibraryPage() {
                         document={document}
                         deleting={busy[document.id] === "deleting"}
                         error={rowErrors[document.id]}
-                        onDelete={() => remove(document)}
+                        onDelete={() => void remove(document)}
                         onKeep={() => keep(document.id)}
                       />
                     ) : (
@@ -361,7 +367,7 @@ export function LibraryPage() {
                         pointedAt={pointedAt === document.id}
                         retrying={busy[document.id] === "retrying"}
                         error={rowErrors[document.id]}
-                        onRetry={() => retry(document)}
+                        onRetry={() => void retry(document)}
                         onDelete={() => {
                           setRowErrors(({ [document.id]: _, ...rest }) => rest);
                           setConfirming(document.id);

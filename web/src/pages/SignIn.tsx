@@ -19,7 +19,7 @@ export function SignInPage() {
         newPassword={false}
         onSubmit={async (email, password) => {
           await signIn(email, password);
-          navigate(next, { replace: true });
+          await navigate(next, { replace: true });
         }}
         footer={
           <>

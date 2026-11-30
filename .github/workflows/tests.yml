@@ -43,6 +43,10 @@ jobs:
       - name: Type check
         run: npm run typecheck
 
+      # TypeScript and React hooks rules; any warning fails
+      - name: Lint
+        run: npm run lint
+
       # Every API call is mocked: no test reaches a real API
       - name: Run the frontend tests
         run: npm test

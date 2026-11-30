@@ -40,7 +40,7 @@ export function TopBar({ title, children }: TopBarProps) {
           type="button"
           onClick={() => {
             signOut();
-            navigate("/sign-in", { replace: true });
+            void navigate("/sign-in", { replace: true });
           }}
           className="h-11 rounded-sheet px-3 text-body font-medium text-cover-ink underline decoration-cover-muted underline-offset-[3px] hover:decoration-cover-ink"
         >

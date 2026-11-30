@@ -483,6 +483,33 @@ describe("deleting", () => {
     expect(screen.getByText("Staff handbook deleted.")).toBeInTheDocument();
   });
 
+  it("keeps a document uploaded while the delete was on its way", async () => {
+    const first = doc({ title: "Staff handbook" });
+    const second = doc({ title: "Leave policy" });
+    const uploaded = processing({ title: "Policy" });
+    let deleted: (value: { status: number }) => void = () => {};
+    let created: (value: { status: number; body: unknown }) => void = () => {};
+    mockApi({
+      ...libraryRoutes([first, second]),
+      [`DELETE /documents/${first.id}`]: () => new Promise((resolve) => (deleted = resolve)),
+      "POST /documents": () => new Promise((resolve) => (created = resolve)),
+    });
+    const user = userEvent.setup();
+    await openLibrary();
+    await user.click(await screen.findByRole("button", { name: "Delete Staff handbook" }));
+    await user.click(screen.getByRole("button", { name: "Delete document" }));
+
+    // An upload finishes while the delete is still out
+    await user.upload(screen.getByTestId("file-input"), pdf("Policy.pdf"));
+    await act(async () => created({ status: 202, body: uploaded }));
+    expect(rowOf("Policy")).toBeInTheDocument();
+    await act(async () => deleted({ status: 204 }));
+
+    await waitFor(() => expect(screen.queryByText("Staff handbook")).toBeNull());
+    expect(rowOf("Policy")).toBeInTheDocument(); // not lost to the list as it was when the delete started
+    expect(rowOf("Leave policy")).toBeInTheDocument();
+  });
+
   it("moves focus to Upload a PDF when the last document goes", async () => {
     const only = doc({ title: "Staff handbook" });
     mockApi({ ...libraryRoutes([only]), [`DELETE /documents/${only.id}`]: { status: 204 } });

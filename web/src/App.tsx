@@ -12,7 +12,7 @@ import { RequireAuth } from "./RequireAuth";
 function SessionEndedRedirect() {
   const navigate = useNavigate();
   useEffect(() => {
-    setSessionEndedHandler((next) => navigate(signInPath(next), { replace: true }));
+    setSessionEndedHandler((next) => void navigate(signInPath(next), { replace: true }));
   }, [navigate]);
   return null;
 }

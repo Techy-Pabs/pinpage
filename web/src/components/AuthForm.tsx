@@ -76,7 +76,7 @@ export function AuthForm({ title, submitLabel, busyLabel, newPassword, onSubmit,
   return (
     <div className="flex flex-col gap-8">
       <h1 className="text-page-title text-ink">{title}</h1>
-      <form noValidate onSubmit={handleSubmit} className="flex flex-col gap-5">
+      <form noValidate onSubmit={(event) => void handleSubmit(event)} className="flex flex-col gap-5">
         <TextField
           ref={emailRef}
           label="Email"

@@ -141,7 +141,9 @@ export function PdfViewer({
   }, [documentId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (load && phase.kind === "idle") download();
+    // Starting the download is the effect's job; it says "loading" first, so it starts once
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (load && phase.kind === "idle") void download();
   }, [load, phase.kind, download]);
 
   useEffect(() => () => controller.current?.abort(), []);
@@ -179,15 +181,16 @@ export function PdfViewer({
     [count],
   );
 
-  useEffect(() => {
-    if (!target) return;
+  // A new target each click, even for the same page: opened in the same render
+  const [openedTarget, setOpenedTarget] = useState<number | null>(null);
+  if (target && target.id !== openedTarget) {
+    setOpenedTarget(target.id);
     const opened = Math.min(Math.max(1, target.page), Math.max(1, count));
     setPage(opened);
     setMark(target.snippet ? { page: opened, snippet: target.snippet } : null);
     setBracket(null);
     setNote(null);
-    // A new target each click, even for the same page
-  }, [target?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }
 
   useEffect(() => onPageChange?.(page), [page, onPageChange]);
 
@@ -297,7 +300,7 @@ export function PdfViewer({
             {phase.reason !== "not_ready" && phase.reason !== "unreadable" && (
               <button
                 type="button"
-                onClick={download}
+                onClick={() => void download()}
                 className="inline-flex h-11 items-center rounded-sheet border border-ballpoint bg-sheet px-4 text-body font-semibold text-ballpoint hover:bg-ballpoint-tint"
               >
                 Try again

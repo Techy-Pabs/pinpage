@@ -1007,7 +1007,7 @@ describe("finding your way", () => {
 
 describe("an overview line's marks", () => {
   it("shows one mark per page, the first citation there", async () => {
-    const { onePerPage } = await import("../components/OverviewEntry");
+    const { onePerPage } = await import("../answer");
     const heading = cite("S1", { section_number: "4", section_title: "Leave" });
     const later = cite("S2", { section_number: "4.2" });
     const range = cite("S3", { page_start: 10, page_end: 11, section_number: "4.4" });

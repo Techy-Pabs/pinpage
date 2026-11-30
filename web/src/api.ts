@@ -166,18 +166,23 @@ export function messageFor(
   return serverMessage || "Something went wrong. Try again.";
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 async function errorFrom(response: Response): Promise<ApiError> {
   let code = "";
   let serverMessage: string | undefined;
   let details: unknown;
   let extra: Record<string, unknown> = {};
   try {
-    const body = await response.json();
-    code = typeof body?.error?.code === "string" ? body.error.code : "";
-    serverMessage = typeof body?.error?.message === "string" ? body.error.message : undefined;
-    details = body?.error?.details;
-    if (body?.error && typeof body.error === "object") {
-      const { code: _code, message: _message, details: _details, ...rest } = body.error;
+    const body: unknown = await response.json();
+    const error = isRecord(body) && isRecord(body.error) ? body.error : null;
+    if (error) {
+      code = typeof error.code === "string" ? error.code : "";
+      serverMessage = typeof error.message === "string" ? error.message : undefined;
+      details = error.details;
+      const { code: _code, message: _message, details: _details, ...rest } = error;
       extra = rest;
     }
   } catch {

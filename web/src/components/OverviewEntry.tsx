@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { Citation, Overview } from "../api";
+import { onePerPage } from "../answer";
 import { ROW, SegmentRow, TEXT_BUTTON, WaitingRow } from "./AnswerSheet";
 import { AlertIcon } from "./TextField";
 
@@ -12,14 +13,6 @@ export type OverviewView =
   /** Still writing after the polling limit */
   | { kind: "stalled" }
   | { kind: "hidden" };
-
-/** An overview line can cite many passages (a section line cites every
-    subsection it covers). Its margin shows one mark per page instead: the
-    first citation there, so the marks never stack far below the line. */
-export function onePerPage(citations: Citation[]): Citation[] {
-  const seen = new Set<number>();
-  return citations.filter((citation) => !seen.has(citation.page_start) && seen.add(citation.page_start));
-}
 
 export const OVERVIEW_HEADING = "What this handbook covers";
 export const NOT_READY_LINE = "An overview of this handbook isn't ready.";

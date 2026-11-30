@@ -59,7 +59,7 @@ export function WaitingRow({ label }: { label: string }) {
 }
 
 /** "4 Leave policy, p. 10", or "Leave policy, p. 10" without a number. */
-export function closestLabel(section: ClosestSection): string {
+function closestLabel(section: ClosestSection): string {
   return `${section.number ? `${section.number} ` : ""}${section.title}, p. ${section.page}`;
 }
 

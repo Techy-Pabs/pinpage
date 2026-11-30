@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { useState, type CSSProperties, type KeyboardEvent } from "react";
 
 type PageNumberFieldProps = {
   page: number;
@@ -12,8 +12,12 @@ type PageNumberFieldProps = {
 export function PageNumberField({ page, count, onGo }: PageNumberFieldProps) {
   const digits = Math.max(1, String(count).length);
   const [draft, setDraft] = useState(String(page));
-
-  useEffect(() => setDraft(String(page)), [page]);
+  // A new page from outside (the arrows, a mark) replaces the draft, in the same render
+  const [shown, setShown] = useState(page);
+  if (page !== shown) {
+    setShown(page);
+    setDraft(String(page));
+  }
 
   function commit() {
     const wanted = Number.parseInt(draft, 10);

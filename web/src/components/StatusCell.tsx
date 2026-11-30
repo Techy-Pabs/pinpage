@@ -1,17 +1,7 @@
-import type { DocumentStage, PinpageDocument } from "../api";
+import type { PinpageDocument } from "../api";
+import { stageLabel } from "../stages";
 import { TickIcon } from "./icons";
 import { AlertIcon } from "./TextField";
-
-/** What a processing document is doing, in plain words (GET /documents' stage). */
-export const STAGE_LABELS: Record<DocumentStage, string> = {
-  extracting: "Reading pages",
-  finding_sections: "Finding sections",
-  embedding: "Preparing for questions",
-};
-
-export function stageLabel(stage: DocumentStage | null): string {
-  return (stage && STAGE_LABELS[stage]) || "Processing";
-}
 
 /** The waiting state: its words in the waiting colour over a 2 px moving line. */
 export function Waiting({ label }: { label: string }) {

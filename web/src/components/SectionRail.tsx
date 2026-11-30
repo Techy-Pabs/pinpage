@@ -7,7 +7,8 @@ type RailProps = {
   sections: Section[] | null;
   sectionsError: string | null;
   conversations: Conversation[];
-  activeConversation: string | "new" | null;
+  /** A conversation id, or "new" (NEW) for a new conversation */
+  activeConversation: string | null;
   canAsk: boolean;
   onSummarise: (section: Section) => void;
   onNewConversation: () => void;
