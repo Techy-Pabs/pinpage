@@ -9,7 +9,7 @@ from sqlalchemy import select
 from app.core.config import settings
 from app.models import Message
 from app.services.ai import AIServiceError
-from app.services.followups import REWRITE_PROMPT, clean_rewrite, needs_rewrite
+from app.services.followups import REWRITE_PROMPT, clean_rewrite, continues_topic, needs_rewrite
 
 PAGES = [
     "4 Leave. Paternity leave is 10 working days.",
@@ -81,6 +81,49 @@ def rewrite_calls(fake_ai):
 )
 def test_when_a_question_is_rewritten(question, answered, expected):
     assert needs_rewrite(question, answered) is expected
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "And paternity?",  # the quality set's follow-up case, word for word
+        "What about sick leave?",
+        "what about maternity",
+        "How about part time staff?",
+        "Also for contractors?",
+        "and for visiting lecturers",
+        "Part time staff?",  # a short phrase with no question of its own
+        "Sick leave?",
+        "Is it the same for part time staff?",  # refers back
+        "Does that apply to contractors?",
+        "How do those days carry over?",
+        "Can I take them in December?",
+        "What happens there if I'm late?",
+    ],
+)
+def test_a_follow_up_that_carries_the_topic_on_is_rewritten_with_it(question):
+    assert continues_topic(question)
+    assert needs_rewrite(question, True)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "the top most important thingbto know",  # the quality set's broad-typo-follow case, word for word
+        "the top most important thing to know",
+        "What is the most important thing to know?",
+        "What are the most important things in this handbook?",  # about the whole document, despite "this"
+        "When are salaries paid?",  # a question of its own
+        "How long is the probation period?",
+        "Is there a staff gym?",  # "is there" asks something new
+        "Are there any parking permits?",
+        "Who do I report a data breach to?",
+        "Summarise the leave policy",
+    ],
+)
+def test_a_follow_up_with_a_question_of_its_own_is_searched_as_asked(question):
+    assert not continues_topic(question)
+    assert not needs_rewrite(question, True)
 
 
 @pytest.mark.parametrize(

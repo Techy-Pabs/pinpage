@@ -80,7 +80,8 @@ def test_a_follow_up_whose_rewrite_is_broad_is_answered_from_the_overview(db, cl
     fake_ai.reply_calls.clear()
     fake_ai.embed_calls.clear()
 
-    body = ask_in(client, alice, conversation, "the top most important thingbto know").json()
+    # Refers back ("it"), so it is rewritten; the rewrite asks about the whole handbook
+    body = ask_in(client, alice, conversation, "and the top most important thingbto know about it").json()
 
     assert body["mode"] == MODE_OVERVIEW and body["outcome"] == "answered"
     assert body["content"] == "Staff get 20 days of annual leave. [S1]"  # one point: "single"
@@ -88,6 +89,28 @@ def test_a_follow_up_whose_rewrite_is_broad_is_answered_from_the_overview(db, cl
     assert len(fake_ai.reply_calls) == 1  # the rewrite only: no answer request
     assert fake_ai.embed_calls == []
     assert counted(db) == 2  # the rewrite was an AI request, so it counts
+
+
+def test_the_broad_typo_follow_up_reaches_the_overview_through_its_second_chance(db, client, alice, handbook, fake_ai, overviews_on, monkeypatch):
+    """The quality set's broad-typo-follow case, word for word: not rewritten
+    (it carries no topic on), not found, then restated and answered from the overview."""
+    fake_ai.replies = [REPLY]
+    document_id = handbook()
+    conversation = new_conversation(client, alice, document_id)
+    fake_ai.reply = "Staff get 20 days [S1]."
+    assert ask_in(client, alice, conversation, "How many days of annual leave do new staff get?").status_code == 201
+    monkeypatch.setattr(settings, "retrieval_min_similarity", 2.0)  # nothing is close enough
+    monkeypatch.setattr(settings, "second_chance", True)
+    fake_ai.replies = ["What is the single most important thing to know?"]
+    fake_ai.reply_calls.clear()
+
+    body = ask_in(client, alice, conversation, "the top most important thingbto know").json()
+
+    assert body["mode"] == MODE_OVERVIEW and body["outcome"] == "answered"
+    assert body["content"] == "Staff get 20 days of annual leave. [S1]"  # one point: "single"
+    assert body["retrieval_query"] == "What is the single most important thing to know?"
+    [restate] = fake_ai.reply_calls  # the restatement only: no rewrite, no answer request
+    assert restate["system_prompt"] == RESTATE_PROMPT
 
 
 def test_a_rewrite_that_names_a_section_is_still_answered_as_that_section(db, client, alice, handbook, fake_ai, monkeypatch):
@@ -487,10 +510,44 @@ def test_the_worked_prompt_asks_for_every_calculation_as_a_step():
     assert "Every calculation must be its own Step line" in WORKED_PROMPT
 
 
-def test_the_rewrite_prompt_takes_an_earlier_topic_only_when_the_question_refers_back():
-    for word in ("it, that, this, those or there",):
-        assert word in REWRITE_PROMPT
-    assert "Otherwise restate the latest question on its own" in REWRITE_PROMPT
+def test_the_rewrite_prompt_fills_in_only_what_a_follow_up_leaves_out():
+    assert "Fill in only what it leaves out" in REWRITE_PROMPT
+    assert "If it asks about the whole document, keep it about the whole document" in REWRITE_PROMPT
+
+
+def test_the_broad_typo_follow_up_is_never_tied_to_the_earlier_topic(db, client, alice, handbook, fake_ai, monkeypatch):
+    """The quality set's broad-typo-follow case, word for word: searched as
+    asked, with no rewrite, so it can't become a question about annual leave."""
+    monkeypatch.setattr(settings, "retrieval_min_similarity", -1.0)
+    document_id = handbook()
+    conversation = client.post(f"/documents/{document_id}/conversations", headers=alice).json()["id"]
+    fake_ai.reply = "Staff get 20 days. [S1]"
+    assert ask_in(client, alice, conversation, "How many days of annual leave do new staff get?").status_code == 201
+    fake_ai.reply_calls.clear()
+
+    body = ask_in(client, alice, conversation, "the top most important thingbto know").json()
+
+    assert [c for c in fake_ai.reply_calls if c["system_prompt"] == REWRITE_PROMPT] == []
+    assert body["retrieval_query"] is None
+    assert fake_ai.embed_calls[-1]["texts"] == ["the top most important thingbto know"]
+
+
+def test_the_elliptical_follow_up_is_rewritten_with_the_earlier_topic(db, client, alice, handbook, fake_ai, monkeypatch):
+    """The quality set's follow-up case, word for word."""
+    monkeypatch.setattr(settings, "retrieval_min_similarity", -1.0)
+    document_id = handbook()
+    conversation = client.post(f"/documents/{document_id}/conversations", headers=alice).json()["id"]
+    fake_ai.reply = "16 weeks. [S1]"
+    assert ask_in(client, alice, conversation, "How long is maternity leave?").status_code == 201
+    fake_ai.reply_calls.clear()
+    fake_ai.replies = ["How long is paternity leave?", "10 working days. [S1]"]
+
+    body = ask_in(client, alice, conversation, "And paternity?").json()
+
+    [rewrite] = [c for c in fake_ai.reply_calls if c["system_prompt"] == REWRITE_PROMPT]
+    assert "Question: How long is maternity leave?" in rewrite["history"][0]["content"]
+    assert body["retrieval_query"] == "How long is paternity leave?"
+    assert fake_ai.embed_calls[-1]["texts"] == ["How long is paternity leave?"]
 
 
 def test_a_worked_out_answer_asks_for_the_reasoning_effort_setting_and_others_dont(db, client, alice, handbook, fake_ai, monkeypatch):

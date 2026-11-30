@@ -52,6 +52,7 @@ from app.services import documents as docs
 from app.services import modes
 from app.services.ai import AIClient, AIServiceError, ChatMessage, ChatReply, DailyLimitReached, EmbeddingMode
 from app.services.citations import strip_markers
+from app.services.followups import continues_topic
 from app.services.overview import ensure_overview
 from app.services.processing import (
     ProcessingFailed,
@@ -286,11 +287,11 @@ def request_plan(
     for case in cases:
         if case.expect_mode == "overview" and len(case.turns) == 1 and broad_request(case.turns[0]) is not None:
             continue  # answered from the stored overview: no request
-        if case.expect_mode == "overview" and len(case.turns) == 1:
+        if case.expect_mode == "overview" and broad_request(case.turns[-1]) is None:
             second += 2  # not recognised until it is restated: a restatement, and an embedding
         chats += len(case.turns)
-        # Each later turn of a follow up: one rewrite, and one embedding for it
-        follow_ups += 2 * (len(case.turns) - 1)
+        # Each later turn that continues the topic: one rewrite, and one embedding for it
+        follow_ups += 2 * sum(1 for turn in case.turns[1:] if continues_topic(turn))
         if case.kind == "not_found":
             second += 3  # its second chance: a restatement, an embedding, maybe an answer
     parts.append(f"{chats} for answers")
