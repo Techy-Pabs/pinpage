@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   answerLines,
+  groupLabel,
+  groupSections,
+  markGroups,
   markLabel,
   pageMark,
   sectionMark,
@@ -198,5 +201,32 @@ describe("workedLines", () => {
 
   it("leaves a prefix in the middle of a line alone", () => {
     expect(workedLines("The Rule: is plain text here. [S1]", [cite("S1")])[0].kind).toBe("answer");
+  });
+});
+
+describe("markGroups", () => {
+  const at = (marker: string, page_start: number, section_number: string | null, page_end = page_start, section_title = "Pay") =>
+    cite(marker, { page_start, page_end, section_number, section_title });
+
+  it("makes one mark per page, in the order first cited, with each section once", () => {
+    const groups = markGroups([at("S1", 8, "3.1"), at("S2", 8, "3.3"), at("S3", 9, "3.5"), at("S4", 8, "3.4"), at("S5", 8, "3.1")]);
+
+    expect(groups.map((group) => group.citations.map((c) => c.marker))).toEqual([["S1", "S2", "S4", "S5"], ["S3"]]);
+    expect(groupSections(groups[0])).toEqual(["3.1", "3.3", "3.4"]);
+    expect(groupLabel(groups[0])).toBe("Open page 8, sections 3.1, 3.3 and 3.4");
+    expect(groupLabel(groups[1])).toBe("Open page 9, section 3.5");
+  });
+
+  it("keeps a page range apart from its pages", () => {
+    const groups = markGroups([at("S1", 10, "4.1"), at("S2", 10, "4.4", 11), at("S3", 11, "4.5"), at("S4", 10, "4.2", 11)]);
+
+    expect(groups.map((group) => groupSections(group))).toEqual([["4.1"], ["4.4", "4.2"], ["4.5"]]);
+    expect(groupLabel(groups[1])).toBe("Open pages 10 to 11, sections 4.4 and 4.2");
+  });
+
+  it("names sections without numbers by their titles", () => {
+    const [group] = markGroups([at("S1", 3, null, 3, "Introduction"), at("S2", 3, null, 3, "Scope")]);
+
+    expect(groupLabel(group)).toBe("Open page 3, Introduction and Scope");
   });
 });

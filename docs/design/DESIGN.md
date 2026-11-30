@@ -46,7 +46,7 @@ Numbers in lists and tables use tabular figures.
 
 ## Components and states
 
-- Margin mark: a button (a link on phone) with an aria-label like "Open page 10, section 4.1". On hover or focus, the mark and its sentence both take examiner-tint and the page number is underlined. "No page" in ink-muted means not found. "…" in waiting means in progress.
+- Margin mark: a button (a link on phone) with an aria-label like "Open page 10, section 4.1". A sentence gets one mark per page (or page range), with every section it cites there under the page ("p. 8" over "3.1, 3.3, 3.4", wrapping between sections, never inside one; "Open page 8, sections 3.1, 3.3 and 3.4"). Opening it marks each cited passage on the page, each with its own bracket. On hover or focus, the mark and its sentence both take examiner-tint and the page number is underlined. "No page" in ink-muted means not found. "…" in waiting means in progress.
 - Page number: boxed digit cells, 24×30, 1 px ink border, one digit per cell.
 - PDF passage mark: an examiner-red bracket drawn beside the cited passage, plus an examiner-tint wash.
 - Buttons: primary is solid ballpoint, 44 px. Secondary is ballpoint outline on white. Text buttons are underlined ballpoint. Destructive is solid examiner, used only in the inline delete confirm. Disabled is 40% opacity.

@@ -87,7 +87,7 @@ describe("the PDF viewer", () => {
     setPdfPages(PAGES);
     mockApi({ [LINK_PATH]: link(), [FILE_PATH]: PDF() });
     const target: ViewerTarget = {
-      page: 3, snippet: "Full time staff are entitled to 20 working days of paid annual leave in each…", id: 1,
+      page: 3, snippets: ["Full time staff are entitled to 20 working days of paid annual leave in each…"], id: 1,
     };
 
     viewer({ target });
@@ -103,7 +103,7 @@ describe("the PDF viewer", () => {
     setPdfPages(PAGES);
     mockApi({ [LINK_PATH]: link(), [FILE_PATH]: PDF() });
 
-    viewer({ target: { page: 4, snippet: "Probation lasts six months from your start date.", id: 1 } });
+    viewer({ target: { page: 4, snippets: ["Probation lasts six months from your start date."], id: 1 } });
 
     expect(await screen.findByText("Page 4 is open. The quoted passage couldn't be pinpointed on it.")).toBeInTheDocument();
     expect(pageShown()).toBe("4");
@@ -111,11 +111,43 @@ describe("the PDF viewer", () => {
     expect(screen.queryByTestId("passage-bracket")).toBeNull();
   });
 
+  it("marks every passage a combined mark cites on the page, each with its own bracket", async () => {
+    setPdfPages(PAGES);
+    mockApi({ [LINK_PATH]: link(), [FILE_PATH]: PDF() });
+
+    viewer({
+      target: {
+        page: 3,
+        snippets: ["Full time staff are entitled to 20 working days of paid", "annual leave in each leave year."],
+        id: 1,
+      },
+    });
+
+    await waitFor(() => expect(screen.getAllByTestId("passage-bracket")).toHaveLength(2));
+    expect(screen.getByText(/^Full time staff/)).toHaveClass("pin-passage");
+    expect(screen.getByText("annual leave in each leave year.")).toHaveClass("pin-passage");
+    expect(screen.getByText("4.1 Annual leave")).not.toHaveClass("pin-passage");
+    expect(screen.getByText("The 2 cited passages are marked on this page.")).toBeInTheDocument();
+  });
+
+  it("says how many of a combined mark's passages couldn't be found", async () => {
+    setPdfPages(PAGES);
+    mockApi({ [LINK_PATH]: link(), [FILE_PATH]: PDF() });
+
+    viewer({ target: { page: 3, snippets: ["annual leave in each leave year.", "Probation lasts six months from your start."], id: 1 } });
+
+    expect(
+      await screen.findByText("Page 3 is open. 1 of the 2 quoted passages couldn't be pinpointed on it."),
+    ).toBeInTheDocument();
+    expect(screen.getAllByTestId("passage-bracket")).toHaveLength(1);
+    expect(screen.getByText("annual leave in each leave year.")).toHaveClass("pin-passage");
+  });
+
   it("asks about the page it shows", async () => {
     setPdfPages(PAGES);
     mockApi({ [LINK_PATH]: link(), [FILE_PATH]: PDF() });
     const user = userEvent.setup();
-    const { onAskAboutPage } = viewer({ target: { page: 2, snippet: null, id: 1 } });
+    const { onAskAboutPage } = viewer({ target: { page: 2, snippets: [], id: 1 } });
     await waitFor(() => expect(pageShown()).toBe("2"));
 
     await user.click(screen.getByRole("button", { name: "Ask about this page" }));
@@ -132,7 +164,7 @@ describe("the signed link", () => {
       [FILE_PATH]: [{ status: 403, raw: "<Error>Request has expired</Error>" }, PDF()],
     });
 
-    viewer({ target: { page: 3, snippet: "Full time staff are entitled to 20 working days of paid", id: 1 } });
+    viewer({ target: { page: 3, snippets: ["Full time staff are entitled to 20 working days of paid"], id: 1 } });
 
     await waitFor(() => expect(screen.getByText(/^Full time staff/)).toHaveClass("pin-passage"));
     expect(api.count(LINK_PATH)).toBe(2);

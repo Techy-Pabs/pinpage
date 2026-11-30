@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { answerLines, markLabel, pageMark, sectionMark, workedLines, type Segment } from "../answer";
+import { answerLines, groupLabel, groupSections, markGroups, pageMark, workedLines, type Segment } from "../answer";
 import type { Citation, ClosestSection, Message } from "../api";
 
 /** What the sheet shows, oldest first. */
@@ -17,7 +17,7 @@ type SheetProps = {
   entries: Entry[];
   /** The mark whose page is open (3b's viewer reads it) */
   openMark: string | null;
-  onOpenMark: (key: string, citation: Citation) => void;
+  onOpenMark: (key: string, citations: Citation[]) => void;
   onAskAgain: (question: string, key: string) => void;
   /** A closest section under a not found answer: open its page and fill the box */
   onClosestSection: (section: ClosestSection) => void;
@@ -120,7 +120,7 @@ type AnswerProps = {
   answer: Message;
   entryKey: string;
   openMark: string | null;
-  onOpenMark: (key: string, citation: Citation) => void;
+  onOpenMark: (key: string, citations: Citation[]) => void;
   onClosestSection: (section: ClosestSection) => void;
 };
 
@@ -216,11 +216,12 @@ type SegmentRowProps = {
   textClassName?: string;
   segmentKey: string;
   openMark: string | null;
-  onOpenMark: (key: string, citation: Citation) => void;
+  onOpenMark: (key: string, citations: Citation[]) => void;
 };
 
-/** One sentence (or run of text) and its marks. Hovering or focusing a mark
-    tints that mark and the sentence together. */
+/** One sentence (or run of text) and its marks: one per page, with every
+    section the sentence cites there. Hovering or focusing a mark tints that
+    mark and the sentence together. */
 export function SegmentRow({
   segment, lead, leadClassName = "font-semibold", before, textClassName = "text-ink", segmentKey, openMark, onOpenMark,
 }: SegmentRowProps) {
@@ -230,17 +231,19 @@ export function SegmentRow({
   return (
     <div className={ROW}>
       <div className={`${MARGIN} flex flex-col items-end`}>
-        {segment.citations.map((citation, index) => {
+        {markGroups(segment.citations).map((group, index) => {
           const key = `${segmentKey}:${index}`;
           const open = openMark === key;
+          const [citation] = group.citations;
+          const names = groupSections(group);
           return (
             <button
               key={key}
               type="button"
-              aria-label={markLabel(citation)}
+              aria-label={groupLabel(group)}
               aria-pressed={open}
-              title={citation.snippet}
-              onClick={() => onOpenMark(key, citation)}
+              title={group.citations.map((c) => c.snippet).join("\n\n")}
+              onClick={() => onOpenMark(key, group.citations)}
               onMouseEnter={() => setActive(true)}
               onMouseLeave={() => setActive(false)}
               onFocus={() => setActive(true)}
@@ -256,8 +259,17 @@ export function SegmentRow({
               >
                 <PageMark citation={citation} />
               </span>
-              <span className="block max-w-full truncate text-mark-section text-ink-muted tabular">
-                {sectionMark(citation)}
+              {/* Every section on that page, wrapping between them, never inside one */}
+              <span className="block max-w-full text-mark-section text-ink-muted tabular">
+                {names.map((name, n) => (
+                  <span key={name}>
+                    <span className="inline-block max-w-full truncate align-bottom">
+                      {name}
+                      {n < names.length - 1 ? "," : ""}
+                    </span>
+                    {n < names.length - 1 ? " " : ""}
+                  </span>
+                ))}
               </span>
             </button>
           );

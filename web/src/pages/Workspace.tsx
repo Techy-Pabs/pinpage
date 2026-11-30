@@ -97,7 +97,7 @@ export function WorkspacePage() {
   const [asking, setAsking] = useState(false);
   const [limitReached, setLimitReached] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [openMark, setOpenMark] = useState<{ key: string; citation: Citation } | null>(null);
+  const [openMark, setOpenMark] = useState<{ key: string; citations: Citation[] } | null>(null);
   const [announcement, setAnnouncement] = useState("");
   // The overview: what the API said, why it can't be shown, and its Try again
   const [overview, setOverview] = useState<Overview | null>(null);
@@ -432,10 +432,10 @@ export function WorkspacePage() {
     if (focusComposer) composer.current?.focus();
   }, [focusComposer]);
 
-  /** A margin mark: open its first page in the viewer and mark the passage. */
-  function openPage(key: string, citation: Citation) {
-    setOpenMark({ key, citation });
-    showPage(citation.page_start, citation.snippet);
+  /** A margin mark: open its first page in the viewer and mark each cited passage on it. */
+  function openPage(key: string, citations: Citation[]) {
+    setOpenMark({ key, citations });
+    showPage(citations[0].page_start, citations.map((citation) => citation.snippet));
   }
 
   /** A closest section: open its page (nothing to mark) and fill the box with its summary, unsent.
@@ -443,12 +443,12 @@ export function WorkspacePage() {
   function openSectionPage(section: ClosestSection) {
     setOpenMark(null);
     setQuestion(summariseRequest(section));
-    showPage(section.page, null);
+    showPage(section.page, []);
     if (wide) setFocusComposer((n) => n + 1);
   }
 
-  function showPage(page: number, snippet: string | null) {
-    setTarget({ page, snippet, id: ++targetId.current });
+  function showPage(page: number, snippets: string[]) {
+    setTarget({ page, snippets, id: ++targetId.current });
     setPdfWanted(true);
     if (!wide) {
       setTab("page");

@@ -21,7 +21,7 @@ export const STALLED_LINE = "Still writing the overview.";
 type Props = {
   view: OverviewView;
   openMark: string | null;
-  onOpenMark: (key: string, citation: Citation) => void;
+  onOpenMark: (key: string, citations: Citation[]) => void;
   /** Try again (retry or reload) or Check again */
   onTryAgain: () => void;
   busy: boolean;

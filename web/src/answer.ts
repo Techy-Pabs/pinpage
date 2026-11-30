@@ -153,6 +153,38 @@ export function markLabel(citation: Citation): string {
   return `Open ${pages}, ${section}`;
 }
 
+/** One margin mark: a page (or range) and every citation of the sentence on it. */
+export type MarkGroup = { citations: Citation[] };
+
+/** A sentence's citations as marks: one per page or range, in the order first
+    cited, so a sentence citing three sections on one page gets one mark, not three. */
+export function markGroups(citations: Citation[]): MarkGroup[] {
+  const groups = new Map<string, MarkGroup>();
+  for (const citation of citations) {
+    const key = `${citation.page_start}-${citation.page_end}`;
+    const group = groups.get(key);
+    if (group) group.citations.push(citation);
+    else groups.set(key, { citations: [citation] });
+  }
+  return [...groups.values()];
+}
+
+/** The sections under a mark: "4.1", or each one once: ["3.1", "3.3", "3.4"]. */
+export function groupSections(group: MarkGroup): string[] {
+  return [...new Set(group.citations.map(sectionMark))];
+}
+
+/** "Open page 8, sections 3.1, 3.3 and 3.4"; a group of one reads as markLabel. */
+export function groupLabel(group: MarkGroup): string {
+  const [first] = group.citations;
+  const names = groupSections(group);
+  if (names.length === 1) return markLabel(first);
+  const pages = first.page_start === first.page_end ? `page ${first.page_start}` : `pages ${first.page_start} to ${first.page_end}`;
+  const numbered = group.citations.every((citation) => citation.section_number);
+  const list = `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return `Open ${pages}, ${numbered ? "sections " : ""}${list}`;
+}
+
 // --- What a question asks for (only to label the wait; the API decides) ----------------------------
 
 const PAGE_RANGE = /\b(?:pages?|pp\.?)\s*(\d{1,6})\s*(?:-|–|—|to|through)\s*(\d{1,6})\b/i;

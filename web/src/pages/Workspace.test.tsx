@@ -675,6 +675,40 @@ describe("the page viewer", () => {
     expect(api.count(FILE)).toBe(1);
   });
 
+  it("shows one mark per page for a sentence citing several sections there, which marks every passage", async () => {
+    desktop();
+    pagesWith({ 8: ["3.1 Salary", "Salaries are paid monthly on the 25th.", "3.3 Allowances", "A transport allowance of 40,000 naira."] });
+    const salary = cite("S1", { page_start: 8, page_end: 8, section_number: "3.1", snippet: "Salaries are paid monthly on the 25th." });
+    const allowances = cite("S2", { page_start: 8, page_end: 8, section_number: "3.3", snippet: "A transport allowance of 40,000 naira." });
+    const pension = cite("S3", { page_start: 9, page_end: 9, section_number: "3.5", snippet: "Page 9 text." });
+    workspaceApi([conversation(CONV, "Pay")], {
+      [CONV]: [question("Pay?"), answer("Pay is monthly, with allowances and a pension. [S1][S2][S3]", { citations: [salary, allowances, pension] })],
+    }, viewerRoutes);
+    const user = userEvent.setup();
+    await openWorkspace();
+    const sentence = await screen.findByText("Pay is monthly, with allowances and a pension.");
+
+    const row = sentence.closest("div")!;
+    const marks = within(row as HTMLElement).getAllByRole("button");
+    expect(marks.map((mark) => mark.getAttribute("aria-label"))).toEqual([
+      "Open page 8, sections 3.1 and 3.3",
+      "Open page 9, section 3.5",
+    ]);
+    expect(marks[0]).toHaveTextContent("p. 8");
+    expect(marks[0]).toHaveTextContent("3.1, 3.3");
+    // Each section name may wrap onto its own line, but is never cut inside
+    const names = Array.from(marks[0].querySelectorAll(".truncate")).map((name) => name.textContent);
+    expect(names).toEqual(["3.1,", "3.3"]);
+
+    await user.click(marks[0]);
+
+    await waitFor(() => expect(pageShown()).toBe("8"));
+    await waitFor(() => expect(screen.getAllByTestId("passage-bracket")).toHaveLength(2));
+    expect(screen.getByText("Salaries are paid monthly on the 25th.")).toHaveClass("pin-passage");
+    expect(screen.getByText("A transport allowance of 40,000 naira.")).toHaveClass("pin-passage");
+    expect(marks[0]).toHaveAttribute("aria-pressed", "true");
+  });
+
   it("opens the first page of a range", async () => {
     pagesWith({});
     workspaceApi([conversation(CONV, "Leave")], {

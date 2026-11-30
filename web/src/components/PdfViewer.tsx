@@ -13,12 +13,14 @@ pdfjs.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/build/pdf.worker.min.m
 /** A link is refreshed this long before it expires (ms). */
 export const LINK_MARGIN_MS = 30_000;
 
-/** What to open: a page, and the snippet of the passage to mark on it. id
-    changes on every click, so the same mark can be opened again. */
 /** Width changes smaller than this (px) don't re-render the page. */
 export const MIN_WIDTH_CHANGE = 4;
 
-export type ViewerTarget = { page: number; snippet: string | null; id: number };
+/** What to open: a page, and the snippets of the passages to mark on it (none
+    for a page alone). id changes on every click, so the same mark can be opened again. */
+export type ViewerTarget = { page: number; snippets: string[]; id: number };
+
+type Bracket = { top: number; height: number; left: number };
 
 type Phase =
   | { kind: "idle" }
@@ -73,8 +75,8 @@ export function PdfViewer({
   const [bytes, setBytes] = useState<Uint8Array | null>(null);
   const [numPages, setNumPages] = useState<number | null>(null);
   const [page, setPage] = useState(1);
-  const [mark, setMark] = useState<{ page: number; snippet: string } | null>(null);
-  const [bracket, setBracket] = useState<{ top: number; height: number; left: number } | null>(null);
+  const [mark, setMark] = useState<{ page: number; snippets: string[] } | null>(null);
+  const [brackets, setBrackets] = useState<Bracket[]>([]);
   const [note, setNote] = useState<string | null>(null);
   const [width, setWidth] = useState(400);
 
@@ -175,7 +177,7 @@ export function PdfViewer({
       const clamped = Math.min(Math.max(1, next), Math.max(1, count));
       setPage(clamped);
       setMark(null);
-      setBracket(null);
+      setBrackets([]);
       setNote(null);
     },
     [count],
@@ -187,15 +189,16 @@ export function PdfViewer({
     setOpenedTarget(target.id);
     const opened = Math.min(Math.max(1, target.page), Math.max(1, count));
     setPage(opened);
-    setMark(target.snippet ? { page: opened, snippet: target.snippet } : null);
-    setBracket(null);
+    setMark(target.snippets.length ? { page: opened, snippets: target.snippets } : null);
+    setBrackets([]);
     setNote(null);
   }
 
   useEffect(() => onPageChange?.(page), [page, onPageChange]);
 
-  /** Marks the passage on the rendered page, or says it couldn't be found. Run
-      when the page's text layer is ready, and again when the mark changes. */
+  /** Marks each passage on the rendered page, with its own bracket, or says
+      which couldn't be found. Run when the page's text layer is ready, and
+      again when the mark changes. */
   const applyMark = useCallback(() => {
     const box = pageBox.current;
     if (!box) return;
@@ -204,30 +207,41 @@ export function PdfViewer({
     if (!mark || mark.page !== page || !layer) return;
 
     const spans = Array.from(layer.querySelectorAll("span")).filter((span) => span.children.length === 0);
-    const found = findPassage(
-      spans.map((span) => span.textContent ?? ""),
-      mark.snippet,
-    );
-    if (!found) {
-      setBracket(null);
-      setNote(`Page ${page} is open. The quoted passage couldn't be pinpointed on it.`);
+    const texts = spans.map((span) => span.textContent ?? "");
+    const origin = box.getBoundingClientRect();
+    const placed: Bracket[] = [];
+    let topmost: { top: number; span: HTMLElement } | null = null;
+    for (const snippet of new Set(mark.snippets)) {
+      const found = findPassage(texts, snippet);
+      if (!found) continue;
+      const marked = spans.slice(found.first, found.last + 1);
+      for (const span of marked) span.classList.add("pin-passage");
+      const rects = marked.map((span) => span.getBoundingClientRect());
+      const top = Math.min(...rects.map((rect) => rect.top)) - origin.top;
+      const bottom = Math.max(...rects.map((rect) => rect.bottom)) - origin.top;
+      // Just left of the marked lines, not at the page edge (PDFs have their own margins)
+      const left = Math.max(2, Math.min(...rects.map((rect) => rect.left)) - origin.left - 12);
+      placed.push({ top, height: Math.max(bottom - top, 12), left });
+      if (marked[0] && (!topmost || top < topmost.top)) topmost = { top, span: marked[0] };
+    }
+    const wanted = new Set(mark.snippets).size;
+    setBrackets(placed);
+    if (placed.length === 0) {
+      setNote(`Page ${page} is open. The quoted ${wanted === 1 ? "passage" : "passages"} couldn't be pinpointed on it.`);
       return;
     }
-
-    const marked = spans.slice(found.first, found.last + 1);
-    for (const span of marked) span.classList.add("pin-passage");
-    const origin = box.getBoundingClientRect();
-    const rects = marked.map((span) => span.getBoundingClientRect());
-    const top = Math.min(...rects.map((rect) => rect.top)) - origin.top;
-    const bottom = Math.max(...rects.map((rect) => rect.bottom)) - origin.top;
-    // Just left of the marked lines, not at the page edge (PDFs have their own margins)
-    const left = Math.max(2, Math.min(...rects.map((rect) => rect.left)) - origin.left - 12);
-    setBracket({ top, height: Math.max(bottom - top, 12), left });
-    setNote(null);
-    marked[0]?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    setNote(
+      placed.length < wanted
+        ? `Page ${page} is open. ${wanted - placed.length} of the ${wanted} quoted passages couldn't be pinpointed on it.`
+        : null,
+    );
+    // The highest passage on the page comes into view
+    topmost?.span.scrollIntoView?.({ block: "center", behavior: "smooth" });
   }, [mark, page]);
 
   useEffect(() => {
+    // Marking reads the rendered text layer (outside React), then shows the brackets it measured
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     applyMark();
   }, [applyMark]);
 
@@ -330,15 +344,22 @@ export function PdfViewer({
                 error={<p className="px-1 py-8 text-body text-ink-muted">This page couldn't be shown.</p>}
                 className="shadow-panel"
               />
-              {bracket && (
+              {brackets.map((bracket, index) => (
                 <span
+                  key={index}
                   aria-hidden="true"
                   data-testid="passage-bracket"
                   className="pointer-events-none absolute w-1.5 border-y-2 border-l-2 border-examiner"
                   style={{ top: `${bracket.top}px`, height: `${bracket.height}px`, left: `${bracket.left}px` }}
                 />
+              ))}
+              {brackets.length > 0 && (
+                <span className="sr-only">
+                  {brackets.length === 1
+                    ? "The cited passage is marked on this page."
+                    : `The ${brackets.length} cited passages are marked on this page.`}
+                </span>
               )}
-              {bracket && <span className="sr-only">The cited passage is marked on this page.</span>}
             </div>
           </Document>
         )}
