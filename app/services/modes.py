@@ -29,6 +29,7 @@ from app.services.prompts import (
     build_summary_prompt,
     build_worked_prompt,
 )
+from app.services.prompts import marker as marker_for
 from app.services.followups import needs_rewrite, restate_question, rewrite_follow_up, same_question
 from app.services.leak_check import PROMPT_LEAK_MESSAGE, repeats_prompt
 from app.services.requests import (
@@ -92,14 +93,14 @@ def cited_or_not_found(reply: str, excerpts: list[RetrievedChunk], mode: str) ->
 
 def complete_reply(
     ai: AIClient, system_prompt: str, messages: list[ChatMessage], max_tokens: int, excerpt_count: int, kind: str,
-    *, part: bool = False,
+    *, part: bool = False, reasoning_effort: str | None = None,
 ) -> str:
     """The reply's text, never cut off mid sentence. An answer cut off at
     max_tokens is trimmed to its last valid marker; one with nothing left is
     an AIServiceError (503, nothing saved or counted), since "not found"
     would be a false statement about the document. A part summary is
     trimmed to its last cited line instead, and may come back empty."""
-    reply = ai.generate(system_prompt, messages, max_tokens)
+    reply = ai.generate(system_prompt, messages, max_tokens, reasoning_effort)
     if not reply.truncated:
         return reply.text
     trimmed = (trim_to_cited_lines if part else trim_at_last_marker)(reply.text, excerpt_count)
@@ -453,6 +454,7 @@ def answer_question(
     reply = complete_reply(
         ai, prompt, [*history, {"role": "user", "content": question}], max_tokens, len(chunks),
         "Worked-out" if worked else "Question",
+        reasoning_effort=settings.ai_reasoning_effort_worked if worked else None,
     )
     if worked:
         # The facts a worked-out answer takes from the question must be the user's own:
@@ -472,7 +474,8 @@ def _worked_or_cited(reply: str, chunks: list[RetrievedChunk], asked: str) -> An
     """A worked-out reply after its checks: mode worked if it used the
     worked-out lines, question if it answered as usual."""
     cited = cite(reply, chunks)
-    checked = check_worked_out(cited.text, cited.citations, asked)
+    sources = {marker_for(index): chunk.content for index, chunk in enumerate(chunks)}
+    checked = check_worked_out(cited.text, cited.citations, asked, sources)
     used = {citation["marker"] for citation in cited.citations if f"[{citation['marker']}]" in checked.text}
     citations = [citation for citation in cited.citations if citation["marker"] in used]
     if not citations:

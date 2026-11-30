@@ -14,7 +14,8 @@ worked-out prompt (prompts.WORKED_PROMPT), in lines:
     Not covered: what the document doesn't say (no marker)
 
 check_worked_out runs after cite(), so every marker left is valid. It:
-- drops any Rule, Step or Worked out from line without a marker;
+- drops any Rule, Step or Worked out from line without a marker, and any
+  Rule with a number its excerpts don't have;
 - drops a From your question line with a number the asker didn't give:
   each must appear in their words, or be a whole number of months or days
   counted from a date in them (to another of their dates, or to one in a
@@ -25,7 +26,11 @@ check_worked_out runs after cite(), so every marker left is valid. It:
   is Not covered, and each number in it appears in the kept lines;
   otherwise FIXED_LINE takes its place (nothing, after a Not covered line);
 - writes the "Worked out from <sections>" label itself, from the sections
-  the kept rules and steps cite.
+  the kept rules and steps cite;
+- lets no worked-out number through anywhere unless its steps passed:
+  without a result, the opening sentence (and any other plain line) is
+  dropped if it has a number that isn't in a kept rule, and a Not covered
+  line if it has one that isn't in a kept rule or the asker's facts.
 """
 
 import re
@@ -74,7 +79,8 @@ def situation_question(question: str) -> bool:
 
 _NUMBER_WORDS = {
     word: index for index, word in enumerate(
-        "zero one two three four five six seven eight nine ten eleven twelve".split()
+        "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
+        "fifteen sixteen seventeen eighteen nineteen twenty".split()
     )
 }
 _NUMBER_WORD = re.compile(rf"\b({'|'.join(_NUMBER_WORDS)})\b", re.IGNORECASE)
@@ -271,71 +277,97 @@ def _label(markers: list[str], citations: dict[str, dict]) -> str:
     return "Worked out from " + (", ".join(names) if names else "the document")
 
 
-def check_worked_out(text: str, citations: list[dict], asked: str) -> WorkedOut:
+def _words_and_numerals(text: str) -> set[Fraction]:
+    """The numbers in text, written as numerals or as words ("three days")."""
+    return _numbers(text) | {Fraction(_NUMBER_WORDS[w.lower()]) for w in _NUMBER_WORD.findall(text)}
+
+
+def check_worked_out(text: str, citations: list[dict], asked: str, sources: dict[str, str]) -> WorkedOut:
     """The answer's lines after the checks in this module's docstring.
     text has been through cite(), so every marker in it is valid; asked is
-    the asker's own words (this question and their earlier ones)."""
-    # The dates the cited rules give ("the leave year ends on 31 August"), to count up to
-    rules = []
-    for raw in text.splitlines():
-        prefix = _PREFIX.match(raw.strip())
-        if prefix and prefix.group(1).lower() == "rule" and _HAS_MARKER.search(raw):
-            rules.append(raw.strip()[prefix.end():])
-    allowed = asked_numbers(asked, "\n".join(rules))
+    the asker's own words (this question and their earlier ones); sources
+    maps each marker to its excerpt's text."""
     by_marker = {citation["marker"]: citation for citation in citations}
-    kept: list[str] = []
-    used_markers: list[str] = []
-    known_numbers: set[Fraction] = set()
-    conclusion: str | None = None
-    worked = False
-    steps = 0
-    steps_ok = True
-    not_covered = False
-
+    # (kind, text) in order; kind is "answer" for the opening sentence and other plain lines
+    lines: list[tuple[str, str]] = []
     for raw in text.splitlines():
         line = raw.strip()
         if not line:
             continue
         prefix = _PREFIX.match(line)
         if prefix is None:
-            kept.append(line)  # the opening sentence, or anything else: cited as usual
-            continue
-        kind = prefix.group(1).lower()
-        body = line[prefix.end():].strip()
-        cited = bool(_HAS_MARKER.search(body))
-        worked = True
-        if kind == "not covered":
+            lines.append(("answer", line))
+        else:
+            kind = prefix.group(1).lower()
+            lines.append(("from your question" if kind == "given" else kind, line[prefix.end():].strip()))
+    worked = any(kind != "answer" for kind, _ in lines)
+    if not worked:
+        return WorkedOut(text="\n".join(body for _, body in lines), worked=False, concluded=False)
+
+    # A rule says only what its excerpts say: each number in it is in one of them
+    rules: list[str] = []
+    for kind, body in lines:
+        markers = _MARKER.findall(body)
+        if kind == "rule" and markers:
+            in_sources = set().union(*(_words_and_numerals(sources.get(m, "")) for m in markers))
+            if _numbers(body) <= in_sources:
+                rules.append(body)
+    allowed = asked_numbers(asked, "\n".join(rules))  # dates in kept rules count as end dates
+
+    kept: list[tuple[str, str]] = []
+    used_markers: list[str] = []
+    rule_numbers: set[Fraction] = set()
+    fact_numbers: set[Fraction] = set()
+    step_numbers: set[Fraction] = set()
+    conclusion: str | None = None
+    steps = 0
+    steps_ok = True
+    not_covered = False
+    for kind, body in lines:
+        if kind == "answer":
+            kept.append((kind, body))  # checked below, once it is known whether the result stands
+        elif kind == "not covered":
             not_covered = True
-            kept.append(f"Not covered: {body[:LINE_MAX_CHARS]}")
-        elif kind in ("from your question", "given"):
+            kept.append((kind, f"Not covered: {body[:LINE_MAX_CHARS]}"))
+        elif kind == "from your question":
             fact = body[:LINE_MAX_CHARS]
             if _numbers(fact) <= allowed:  # never a number the asker didn't give
-                kept.append(f"{FROM_QUESTION}: {fact}")
-                known_numbers |= _numbers(fact)
+                kept.append((kind, f"{FROM_QUESTION}: {fact}"))
+                fact_numbers |= _numbers(fact)
         elif kind == "rule":
-            if cited:
-                kept.append(f"Rule: {body}")
+            if body in rules:
+                kept.append((kind, f"Rule: {body}"))
                 used_markers += _MARKER.findall(body)
-                known_numbers |= _numbers(body)
+                rule_numbers |= _numbers(body)
         elif kind == "step":
             steps += 1
-            if cited and step_checks(_MARKER.sub("", body)):
-                kept.append(f"Step: {body}")
+            if _HAS_MARKER.search(body) and step_checks(_MARKER.sub("", body)):
+                kept.append((kind, f"Step: {body}"))
                 used_markers += _MARKER.findall(body)
-                known_numbers |= _numbers(body)
+                step_numbers |= _numbers(body)
             else:
                 steps_ok = False
         elif kind == "worked out from":
-            if cited:
+            if _HAS_MARKER.search(body):
                 conclusion = body
 
     # A result only stands on steps that were all checked, and says nothing they don't
     concluded = (
         conclusion is not None and steps > 0 and steps_ok and not not_covered
-        and _numbers(conclusion) <= known_numbers
+        and _numbers(conclusion) <= rule_numbers | fact_numbers | step_numbers
     )
+    # No worked-out number anywhere unless its steps passed: without a result,
+    # the opening sentence may use only the kept rules' numbers
+    worked_out = fact_numbers | step_numbers | _numbers(conclusion or "") if concluded else set()
+    allowed_in = {
+        "answer": rule_numbers | worked_out,
+        "not covered": rule_numbers | fact_numbers | worked_out,
+    }
+    kept = [(kind, body) for kind, body in kept if kind not in allowed_in or _numbers(body) <= allowed_in[kind]]
+
+    out = [body for _, body in kept]
     if concluded:
-        kept.append(f"{_label(used_markers + _MARKER.findall(conclusion), by_marker)}: {conclusion}")
+        out.append(f"{_label(used_markers + _MARKER.findall(conclusion), by_marker)}: {conclusion}")
     elif (steps or conclusion is not None) and not not_covered:
-        kept.append(FIXED_LINE)
-    return WorkedOut(text="\n".join(kept), worked=worked, concluded=concluded)
+        out.append(FIXED_LINE)
+    return WorkedOut(text="\n".join(out), worked=True, concluded=concluded)

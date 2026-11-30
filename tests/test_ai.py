@@ -195,6 +195,32 @@ def test_reply_sends_the_primary_and_its_fallbacks_in_one_request_and_strips_the
     assert calls[0]["max_tokens"] == 1000
 
 
+def test_a_reasoning_effort_is_sent_as_openrouters_reasoning_setting():
+    ai, calls = make_ai([chat("Ready"), chat("Ready"), chat("Ready")])
+
+    ai.generate("System", [], max_tokens=3000, reasoning_effort="medium")
+    ai.generate("System", [], reasoning_effort="")
+    ai.generate("System", [])
+
+    assert calls[0]["extra_body"] == {"models": ["chat-model", "fallback-model"], "reasoning": {"effort": "medium"}}
+    # Unset: the model's own default, so no reasoning setting at all
+    assert calls[1]["extra_body"] == calls[2]["extra_body"] == {"models": ["chat-model", "fallback-model"]}
+
+
+def test_a_reasoning_effort_is_sent_with_a_single_model_too():
+    ai, calls = make_ai([chat("Ready")], models=("chat-model",))
+
+    ai.generate("System", [], reasoning_effort="none")
+
+    assert calls[0]["extra_body"] == {"reasoning": {"effort": "none"}}
+
+
+def test_the_reasoning_effort_setting_takes_only_openrouters_values():
+    assert Settings(ai_reasoning_effort_worked="medium").ai_reasoning_effort_worked == "medium"
+    with pytest.raises(ValidationError):
+        Settings(ai_reasoning_effort_worked="lowest")
+
+
 @pytest.mark.parametrize("bad", ["", "   ", "User Safety: safe", "unsafe"])
 def test_empty_replies_and_classifier_labels_are_errors(bad):
     ai, calls = make_ai([chat(bad), chat(bad)])

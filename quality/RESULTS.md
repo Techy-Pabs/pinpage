@@ -144,3 +144,55 @@ Best scores of the not found cases: `car-loan` 0.361, `wifi-password` 0.327, `gy
 **`RETRIEVAL_MIN_SIMILARITY` stays at 0.35.** With four times as many not found cases, only `car-loan` reaches the model at 0.35 (which answers it with the not found message), and the margin below the weakest answerable question is still 0.043. The 0.37 to 0.39 band would exclude all 8, but its margin over `car-loan` is 0.009 above and 0.003 below, too thin to trade recall for one chat request.
 
 Not found answers now also list up to 3 closest sections scoring at least `CLOSEST_SECTION_FLOOR` (0.20). From the scores above, 7 of the 8 not found questions would show at least one.
+
+## Understanding what users mean: first quality run (2026-11-30)
+
+### Typos, retrieval only
+
+Retrieval-only run `20261130-090753`, 1 embedding request. Every misspelt question ranks its expected section first, above the 0.35 cut off, so it needs no second chance:
+
+| Case | Question | Expected section's score | Spelt correctly | Best wrong section |
+| --- | --- | --- | --- | --- |
+| `typo-annual` | how many day of anual leave do i get | 0.495 | 0.558 | 0.445 |
+| `typo-salary` | whn do salries get paid evry month | 0.446 | 0.411 | 0.324 |
+| `typo-maternity` | how long is matrenity leav | 0.457 | 0.530 | 0.286 |
+
+### The new cases and 7 not found cases
+
+Run `20261130-135946`: the 9 new cases and 7 of the 8 not found cases (`wifi-password` runs with the rest), split to stay within the free daily allowance. Estimated 43 requests; used 19 chat and 4 embedding. 13 of 16 passed.
+
+| Case | Result | 2nd | Requests | Seconds |
+| --- | --- | --- | --- | --- |
+| `car-loan` | pass | - | 2c+0e | 18.0 |
+| `gym`, `dogs`, `cycle-scheme`, `discounts`, `smoking`, `union` | pass | - | 1c+0e each | 3.8 to 7.2 |
+| `broad-typo-follow` | **fail** (mode) | - | 3c+2e | 30.3 |
+| `broad-typo-first` | pass | yes | 1c+1e | 16.6 |
+| `typo-annual`, `typo-salary`, `typo-maternity` | pass | - | 1c+0e each | 6.7 to 13.2 |
+| `worked-start` | pass (20 × 6 ÷ 12 = 10 checked) | - | 1c+0e | 19.4 |
+| `worked-part-time` | **fail** (no result) | - | 1c+0e | 82.6 |
+| `worked-sick` | **fail** (answer, result) | - | 1c+0e | 12.2 |
+| `worked-uncovered` | pass (no result) | - | 1c+0e | 6.7 |
+
+**Second chances.** Every not found case made its restatement (one chat request), but for 7 of them it came back the same as the question, so nothing was searched again: the second chance cost 1 request, not the 3 budgeted. `broad-typo-first` was restated as "What is the single most important thing to know?" (16.1 seconds) and answered from the overview. Time left when each second chance started: about 90 of the 90 seconds, since nothing came first, except `car-loan` with about 82 (its answer request took 8.2 seconds). None came near the 30 second minimum.
+
+**Worked-out replies:**
+
+| Case | Output tokens (reasoning) | Seconds | Finish |
+| --- | --- | --- | --- |
+| `worked-part-time` | 3000 (2813) | 82.6 | cut off at the limit |
+| `worked-start` | 543 (438) | 19.4 | stop |
+| `worked-sick` | 370 (280) | 12.2 | stop |
+
+**Chosen:**
+
+| Setting | Was | Now | Why |
+| --- | --- | --- | --- |
+| `AI_MAX_TOKENS_WORKED` | 3000 | 3000 (unchanged) | The replies that finished used 543 and 370. At the 36 tokens a second measured, 3000 already takes 83 of the answer's 90 seconds, so a higher limit would turn a cut off reply into a 503 |
+| `SECOND_CHANCE_MIN_SECONDS` | 30 | 35 | The slowest restatement (16.1 s) plus the slowest question answer (18.8 s) in this run |
+| `AI_REASONING_EFFORT_WORKED` | - | empty (the model's default, high) | New. Nemotron 3 Ultra accepts the efforts high, medium and none (OpenRouter's model list); the fallbacks only turn reasoning on or off. Medium is to be measured on `worked-part-time` |
+
+**What the failures changed:**
+
+- **`worked-part-time`** reasoned for 2,813 tokens and was cut off after its first step, so its result was dropped, but its opening sentence still said "6 working days". Now, without a checked result, a plain line with a number that isn't in a kept rule is dropped; with one, its numbers must come from the kept rules, facts, steps or result. A rule's numbers must also be in the excerpts it cites.
+- **`worked-sick`** wrote its answer and result with no Step line ("15 − 10" was never written), so the result was replaced by the fixed line. The prompt now gives `15 − 10 = 5 [S1]` as an example and says every calculation, including splitting days between full and half pay, is its own Step line.
+- **`broad-typo-follow`** was rewritten as "What is the most important thing to know about annual leave entitlement for new staff?", carrying the earlier question's topic. The rewrite prompt now uses an earlier topic only when the question refers back to it (it, that, this, those, there).

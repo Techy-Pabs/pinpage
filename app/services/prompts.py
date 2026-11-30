@@ -85,8 +85,12 @@ work it out from the rules in the excerpts, one line at a time, in this order:
 or the days worked, with only the numbers the question gives or whole months or days \
 counted from a date in it. No marker.
   Step: one calculation per line, written with numerals and symbols only, such as \
-20 × 6 ÷ 12 = 10, with the marker of the rule it applies. Use only ×, ÷, + and −.
+20 × 6 ÷ 12 = 10 [S1] or 15 − 10 = 5 [S1], with the marker of the rule it applies. Use only \
+×, ÷, + and −.
   Worked out from: the result, with the markers of the rules it uses.
+- Every calculation must be its own Step line, however simple, including splitting days \
+between full and half pay or taking one number from another. A number you worked out may \
+appear only in a Step line and the Worked out from line.
 - Write every number as numerals, never as words.
 - If a rule you need is not in the excerpts, write a line that starts with Not covered: and \
 says what the document doesn't say, and write no Worked out from line. Never assume a rule.

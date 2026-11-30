@@ -264,9 +264,14 @@ class AIClient(ABC):
     embedding_id = "unknown"
 
     @abstractmethod
-    def generate(self, system_prompt: str, history: list[ChatMessage], max_tokens: int | None = None) -> ChatReply:
+    def generate(
+        self, system_prompt: str, history: list[ChatMessage], max_tokens: int | None = None,
+        reasoning_effort: str | None = None,
+    ) -> ChatReply:
         """The chat model's reply, possibly cut off at max_tokens (the
-        AI_MAX_TOKENS setting when None). Raises AIServiceError."""
+        AI_MAX_TOKENS setting when None). reasoning_effort: OpenRouter's
+        reasoning effort ("medium", ...); None or "" leaves the model's
+        default. Raises AIServiceError."""
 
     def generate_reply(self, system_prompt: str, history: list[ChatMessage], max_tokens: int | None = None) -> str:
         """The reply's text, for callers that can't use part of a reply: one
@@ -385,9 +390,16 @@ class OpenRouterAI(AIClient):
     # --- Chat ------------------------------------------------------------------------
 
     def _reply_once(
-        self, system_prompt: str, history: list[ChatMessage], max_tokens: int, models: list[str]
+        self, system_prompt: str, history: list[ChatMessage], max_tokens: int, models: list[str],
+        reasoning_effort: str | None = None,
     ) -> ChatReply:
         timeout = request_timeout(self._timeout_seconds)
+        extra_body: dict = {}
+        if len(models) > 1:
+            extra_body["models"] = models
+        if reasoning_effort:
+            # OpenRouter's reasoning setting; a model without effort levels ignores it
+            extra_body["reasoning"] = {"effort": reasoning_effort}
         response = self._call("reply", lambda: self.client.chat.completions.create(
             model=models[0],
             messages=[{"role": "system", "content": system_prompt}, *history],
@@ -396,7 +408,7 @@ class OpenRouterAI(AIClient):
             # OpenRouter's fallback list: if the first model can't answer
             # (for example its provider is down), the next one is tried,
             # all within this one request
-            **({"extra_body": {"models": models}} if len(models) > 1 else {}),
+            **({"extra_body": extra_body} if extra_body else {}),
         ), models)
         if len(models) > 1 and not _same_model(response.model, models[0]):
             # OpenRouter doesn't say why the primary didn't answer, only who did
@@ -432,12 +444,17 @@ class OpenRouterAI(AIClient):
             raise AIServiceError("classifier label instead of a reply")
         return result(reply.strip())
 
-    def generate(self, system_prompt: str, history: list[ChatMessage], max_tokens: int | None = None) -> ChatReply:
+    def generate(
+        self, system_prompt: str, history: list[ChatMessage], max_tokens: int | None = None,
+        reasoning_effort: str | None = None,
+    ) -> ChatReply:
         """Each attempt sends the primary model and its fallbacks in one
         request, as OpenRouter's fallback list: OpenRouter tries them in
         order. At most MAX_ATTEMPTS attempts, as for every request."""
         limit = max_tokens or self._max_tokens
-        return self._attempts("reply", lambda: self._reply_once(system_prompt, history, limit, self.chat_models))
+        return self._attempts(
+            "reply", lambda: self._reply_once(system_prompt, history, limit, self.chat_models, reasoning_effort)
+        )
 
     # --- Embeddings --------------------------------------------------------------------
 
@@ -548,9 +565,15 @@ class FakeAI(AIClient):
         if self.delay:
             time.sleep(self.delay)
 
-    def generate(self, system_prompt: str, history: list[ChatMessage], max_tokens: int | None = None) -> ChatReply:
+    def generate(
+        self, system_prompt: str, history: list[ChatMessage], max_tokens: int | None = None,
+        reasoning_effort: str | None = None,
+    ) -> ChatReply:
         self._wait()
-        self.reply_calls.append({"system_prompt": system_prompt, "history": history, "max_tokens": max_tokens})
+        self.reply_calls.append({
+            "system_prompt": system_prompt, "history": history, "max_tokens": max_tokens,
+            "reasoning_effort": reasoning_effort,
+        })
         if "reply" in self.fail_on:
             raise AIServiceError("simulated outage")
         reply = self.replies.pop(0) if self.replies else self.reply
@@ -603,7 +626,10 @@ class LocalFakeAI(FakeAI):
         super().__init__(dimensions)
         self.reply = LocalFakeAI.reply
 
-    def generate(self, system_prompt: str, history: list[ChatMessage], max_tokens: int | None = None) -> ChatReply:
+    def generate(
+        self, system_prompt: str, history: list[ChatMessage], max_tokens: int | None = None,
+        reasoning_effort: str | None = None,
+    ) -> ChatReply:
         request_timeout(self.usual_timeout)  # the answer's deadline still applies
         if "<excerpts" not in system_prompt and "<part_summaries" not in system_prompt and "<part_points" not in system_prompt:
             raise AIServiceError("the fake AI only answers from excerpts")

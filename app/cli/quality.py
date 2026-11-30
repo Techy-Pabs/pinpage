@@ -113,14 +113,18 @@ class RecordingAI(AIClient):
         self.chat_requests = 0
         self.embedding_requests = 0
 
-    def generate(self, system_prompt: str, history: list[ChatMessage], max_tokens: int | None = None) -> ChatReply:
+    def generate(
+        self, system_prompt: str, history: list[ChatMessage], max_tokens: int | None = None,
+        reasoning_effort: str | None = None,
+    ) -> ChatReply:
         self.chat_requests += 1
         started = time.monotonic()
-        reply = self.inner.generate(system_prompt, history, max_tokens)
+        reply = self.inner.generate(system_prompt, history, max_tokens, reasoning_effort)
         self.replies.append({
             "model": reply.model, "finish_reason": reply.finish_reason,
             "completion_tokens": reply.completion_tokens, "reasoning_tokens": reply.reasoning_tokens,
-            "max_tokens": max_tokens, "seconds": round(time.monotonic() - started, 2),
+            "max_tokens": max_tokens, "reasoning_effort": reasoning_effort or None,
+            "seconds": round(time.monotonic() - started, 2),
         })
         return reply
 
@@ -444,7 +448,11 @@ def run(
             "max_tokens": {
                 "question": settings.ai_max_tokens_question, "page": settings.ai_max_tokens_page,
                 "summary": settings.ai_max_tokens_summary, "rewrite": settings.ai_max_tokens,
+                "worked": settings.ai_max_tokens_worked,
             },
+            "reasoning_effort_worked": settings.ai_reasoning_effort_worked or None,
+            "answer_time_limit_seconds": settings.answer_time_limit_seconds,
+            "second_chance_min_seconds": settings.second_chance_min_seconds,
         },
         "stopped": None,
         "cases": [],
