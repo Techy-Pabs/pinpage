@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { answerLines, markLabel, pageMark, sectionMark, suggestions, summariseRequest, waitLabel } from "./answer";
+import {
+  answerLines,
+  markLabel,
+  pageMark,
+  sectionMark,
+  suggestions,
+  summariseRequest,
+  UNCHECKED_LINE,
+  waitLabel,
+  workedLines,
+} from "./answer";
 import type { Citation, Section } from "./api";
 
 function cite(marker: string, changes: Partial<Citation> = {}): Citation {
@@ -146,5 +156,47 @@ describe("asking about sections", () => {
     ];
 
     expect(suggestions(sections)).toEqual(["Summarise section 1", "Summarise section 2", "What does page 3 say?"]);
+  });
+});
+
+describe("workedLines", () => {
+  const WORKED = [
+    "You'll get 10 days of annual leave this leave year. [S1]",
+    "Rule: Joiners get leave in proportion to complete months worked. [S1]",
+    "From your question: You start on 1 March: 6 complete months.",
+    "Step: 20 × 6 ÷ 12 = 10 [S1]",
+    "Step: 10 + 0 = 10 [S2]",
+    "Worked out from 4.1 Annual leave, 4.3 Carry over: 10 days of annual leave. [S1][S2]",
+  ].join("\n");
+
+  it("gives each line its kind, numbers the steps and takes the result's label", () => {
+    const lines = workedLines(WORKED, [cite("S1"), cite("S2", { section_number: "4.3" })]);
+
+    expect(lines.map((line) => [line.kind, line.label])).toEqual([
+      ["answer", null], ["rule", null], ["from_question", null], ["step", "1"], ["step", "2"],
+      ["conclusion", "Worked out from 4.1 Annual leave, 4.3 Carry over"],
+    ]);
+    expect(lines[3].segments).toEqual([{ text: "20 × 6 ÷ 12 = 10", citations: [cite("S1")] }]);
+    expect(lines[5].segments[0].text).toBe("10 days of annual leave.");
+    expect(lines[5].segments[0].citations.map((c) => c.marker)).toEqual(["S1", "S2"]);
+    expect(lines[2].segments).toEqual([{ text: "You start on 1 March: 6 complete months.", citations: [] }]);
+  });
+
+  it("knows a Not covered line and the line for steps that couldn't be checked", () => {
+    const lines = workedLines(`Not covered: The handbook doesn't mention overtime.\n${UNCHECKED_LINE}`, []);
+
+    expect(lines.map((line) => line.kind)).toEqual(["not_covered", "unchecked"]);
+    expect(lines[0].segments[0].text).toBe("The handbook doesn't mention overtime.");
+  });
+
+  it("reads an older answer's Given line as a fact from the question", () => {
+    const [line] = workedLines("Given: You work 3 days a week.", []);
+
+    expect(line.kind).toBe("from_question");
+    expect(line.segments[0].text).toBe("You work 3 days a week.");
+  });
+
+  it("leaves a prefix in the middle of a line alone", () => {
+    expect(workedLines("The Rule: is plain text here. [S1]", [cite("S1")])[0].kind).toBe("answer");
   });
 });

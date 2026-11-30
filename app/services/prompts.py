@@ -81,8 +81,9 @@ _WORKED_RULES = """\
 work it out from the rules in the excerpts, one line at a time, in this order:
   First, one sentence that answers the question, with its markers.
   Rule: each rule you use, as the excerpt states it, with its marker.
-  Given: each fact from the question that you rely on, such as a start date or the days \
-worked. No marker.
+  From your question: each fact from the question that you rely on, such as a start date \
+or the days worked, with only the numbers the question gives or whole months or days \
+counted from a date in it. No marker.
   Step: one calculation per line, written with numerals and symbols only, such as \
 20 × 6 ÷ 12 = 10, with the marker of the rule it applies. Use only ×, ÷, + and −.
   Worked out from: the result, with the markers of the rules it uses.

@@ -12,7 +12,7 @@ from app.services.ai import AIServiceError, ChatReply
 from app.services.followups import RESTATE_PROMPT, REWRITE_PROMPT, same_question
 from app.services.prompts import NOT_FOUND_MESSAGE
 from app.services.requests import MODE_OVERVIEW, MODE_QUESTION, MODE_WORKED, parse_request
-from app.services.worked import FIXED_LINE, check_worked_out, situation_question, step_checks
+from app.services.worked import FIXED_LINE, asked_numbers, check_worked_out, situation_question, step_checks
 from tests.test_overview import REPLY, ROUTING_SECTIONS, alice, ask, handbook, overviews_on  # noqa: F401
 
 TITLE = "Lantern Hill College Staff Handbook"
@@ -299,18 +299,21 @@ def cites(*sections):
     ]
 
 
+ASKED = "I start full time on 1 March. How many days of annual leave do I get?"
+
 WORKED = "\n".join([
     "You'll get 10 days of annual leave this leave year. [S1]",
-    "Rule: Staff who join part way through the leave year receive leave in proportion to complete months worked. [S1]",
+    "Rule: The leave year runs from 1 September to 31 August. Staff who join part way through it "
+    "receive leave in proportion to complete months worked. [S1]",
     "Rule: Full time staff get 20 working days a year. [S1]",
-    "Given: You start on 1 March, so you work March to August: 6 complete months.",
+    "From your question: You start on 1 March, so you work March to August: 6 complete months.",
     "Step: 20 × 6 ÷ 12 = 10 [S1]",
     "Worked out from: 10 days of annual leave. [S1]",
 ])
 
 
 def test_a_checked_answer_ends_with_a_labelled_result():
-    checked = check_worked_out(WORKED, cites(("4.1", "Annual leave")))
+    checked = check_worked_out(WORKED, cites(("4.1", "Annual leave")), ASKED)
 
     assert checked.worked and checked.concluded
     lines = checked.text.split("\n")
@@ -319,7 +322,7 @@ def test_a_checked_answer_ends_with_a_labelled_result():
 
 
 def test_a_wrong_step_drops_the_step_and_the_result_for_the_fixed_line():
-    checked = check_worked_out(WORKED.replace("= 10 [S1]", "= 12 [S1]"), cites(("4.1", "Annual leave")))
+    checked = check_worked_out(WORKED.replace("= 10 [S1]", "= 12 [S1]"), cites(("4.1", "Annual leave")), ASKED)
 
     assert checked.worked and not checked.concluded
     assert "Step:" not in checked.text
@@ -332,7 +335,7 @@ def test_a_wrong_step_drops_the_step_and_the_result_for_the_fixed_line():
     ("Step: 20 × 6 ÷ 12 = 10 [S1]", "Step: 6 complete months from March [S1]"),  # numbers, no calculation
 ])
 def test_an_unchecked_step_means_no_result(change):
-    checked = check_worked_out(WORKED.replace(*change), cites(("4.1", "Annual leave")))
+    checked = check_worked_out(WORKED.replace(*change), cites(("4.1", "Annual leave")), ASKED)
 
     assert not checked.concluded and checked.text.split("\n")[-1] == FIXED_LINE
 
@@ -341,14 +344,14 @@ def test_uncited_rules_and_results_are_dropped():
     text = WORKED.replace("Rule: Full time staff get 20 working days a year. [S1]", "Rule: An uncited rule.")
     text = text.replace("Worked out from: 10 days of annual leave. [S1]", "Worked out from: 10 days of annual leave.")
 
-    checked = check_worked_out(text, cites(("4.1", "Annual leave")))
+    checked = check_worked_out(text, cites(("4.1", "Annual leave")), ASKED)
 
     assert "An uncited rule" not in checked.text
     assert not checked.concluded and checked.text.split("\n")[-1] == FIXED_LINE
 
 
 def test_a_result_with_a_number_no_step_supports_is_not_shown():
-    checked = check_worked_out(WORKED.replace("Worked out from: 10 days", "Worked out from: 11 days"), cites(("4.1", "Annual leave")))
+    checked = check_worked_out(WORKED.replace("Worked out from: 10 days", "Worked out from: 11 days"), cites(("4.1", "Annual leave")), ASKED)
 
     assert not checked.concluded and checked.text.split("\n")[-1] == FIXED_LINE
 
@@ -357,12 +360,12 @@ def test_not_covered_is_kept_and_ends_without_a_result_or_the_fixed_line():
     text = "\n".join([
         "The handbook doesn't say how overtime is paid. [S1]",
         "Rule: Full time staff work 40 hours a week. [S1]",
-        "Given: You work 45 hours a week.",
+        "From your question: You work 45 hours a week.",
         "Not covered: The handbook doesn't mention overtime or how it is paid.",
         "Worked out from: 5 hours of overtime. [S1]",
     ])
 
-    checked = check_worked_out(text, cites(("2.1", "Standard working hours")))
+    checked = check_worked_out(text, cites(("2.1", "Standard working hours")), "I work 45 hours a week. Overtime?")
 
     assert checked.worked and not checked.concluded
     assert "Not covered: The handbook doesn't mention overtime or how it is paid." in checked.text
@@ -372,15 +375,92 @@ def test_not_covered_is_kept_and_ends_without_a_result_or_the_fixed_line():
 def test_the_label_names_each_section_the_rules_and_steps_cite():
     text = WORKED.replace("Rule: Full time staff get 20 working days a year. [S1]", "Rule: Full time staff get 20 working days a year. [S2]")
 
-    checked = check_worked_out(text, cites(("4.1", "Annual leave"), ("2.1", "Standard working hours")))
+    checked = check_worked_out(text, cites(("4.1", "Annual leave"), ("2.1", "Standard working hours")), ASKED)
 
     assert checked.text.split("\n")[-1].startswith("Worked out from 4.1 Annual leave, 2.1 Standard working hours: ")
 
 
 def test_a_plain_answer_is_not_worked():
-    checked = check_worked_out("Staff get 20 days. [S1]", cites(("4.1", "Annual leave")))
+    checked = check_worked_out("Staff get 20 days. [S1]", cites(("4.1", "Annual leave")), ASKED)
 
     assert not checked.worked and checked.text == "Staff get 20 days. [S1]"
+
+
+def test_facts_from_the_question_are_labelled_from_your_question():
+    checked = check_worked_out(WORKED, cites(("4.1", "Annual leave")), ASKED)
+
+    assert checked.text.split("\n")[3] == (
+        "From your question: You start on 1 March, so you work March to August: 6 complete months."
+    )
+    assert "Given" not in checked.text
+
+
+def test_a_given_line_from_an_older_reply_is_read_as_from_your_question():
+    checked = check_worked_out(WORKED.replace("From your question:", "Given:"), cites(("4.1", "Annual leave")), ASKED)
+
+    assert checked.text.split("\n")[3].startswith("From your question: You start on 1 March")
+    assert checked.concluded
+
+
+@pytest.mark.parametrize("fact", [
+    "You work 3 days a week.",  # in the question
+    "You work three days a week, so 3 days.",  # the question's word, as a numeral
+    "You start on 1 March: 6 complete months to the end of the leave year.",  # to the rule's 31 August, end day counted
+    "You start on 1 March: 5 complete months before the leave year ends.",  # end day not counted
+    "You start on 1 March: 184 days to the end of the leave year.",  # days, end day counted
+    "You start on 1 March and leave on 30 June: 4 months.",  # between two of the asker's dates
+])
+def test_a_fact_with_numbers_the_asker_gave_is_kept(fact):
+    asked = "I work three days a week, 3 days, and start on 1 March. I leave on 30 June. How much leave?"
+    text = WORKED.replace(
+        "From your question: You start on 1 March, so you work March to August: 6 complete months.",
+        f"From your question: {fact}",
+    )
+
+    checked = check_worked_out(text, cites(("4.1", "Annual leave")), asked)
+
+    assert f"From your question: {fact}" in checked.text
+
+
+@pytest.mark.parametrize("fact", [
+    "You work 4 days a week.",  # a number the asker never gave
+    "You start on 1 March: 7 complete months.",  # not a count from their date
+    "You have 20 days of leave left.",  # the rule's number, not the asker's
+    "You work 37.5 hours a week.",
+    "You start on 1 March, 5 months before 31 August.",  # the rule's date belongs in a Rule line, not here
+])
+def test_a_fact_with_a_number_the_asker_didnt_give_is_dropped(fact):
+    text = WORKED.replace(
+        "From your question: You start on 1 March, so you work March to August: 6 complete months.",
+        f"From your question: {fact}",
+    )
+
+    checked = check_worked_out(text, cites(("4.1", "Annual leave")), ASKED)
+
+    assert fact not in checked.text and "From your question" not in checked.text
+    # The steps are checked on their own: the result still stands on them
+    assert checked.concluded
+
+
+def test_months_are_not_counted_up_to_a_date_in_an_uncited_rule():
+    text = WORKED.replace(
+        "Rule: The leave year runs from 1 September to 31 August. Staff who join part way through it "
+        "receive leave in proportion to complete months worked. [S1]",
+        "Rule: The leave year runs from 1 September to 31 August.",
+    )
+
+    checked = check_worked_out(text, cites(("4.1", "Annual leave")), ASKED)
+
+    assert "From your question" not in checked.text
+
+
+def test_the_numbers_an_asker_gave_include_counts_from_their_dates():
+    numbers = asked_numbers("I start in March 2027 and leave on 1 December 2027.", "")
+
+    assert {2027, 1, 8, 9, 275}.issubset(numbers)  # March to December: 8 or 9 months; 1 March to 1 December: 275 days
+    assert 10 not in numbers
+    # "may" as a verb is no date
+    assert asked_numbers("I may start on Monday.", "Rule: The year ends on 31 August.") == set()
 
 
 def test_a_situation_question_is_answered_with_the_worked_prompt(db, client, alice, handbook, fake_ai, monkeypatch):
@@ -396,10 +476,40 @@ def test_a_situation_question_is_answered_with_the_worked_prompt(db, client, ali
     [call] = fake_ai.reply_calls
     assert call["max_tokens"] == settings.ai_max_tokens_worked == 3000
     assert "Worked out from:" in call["system_prompt"] and "20 × 6 ÷ 12 = 10" in call["system_prompt"]
+    assert "From your question:" in call["system_prompt"] and "Given:" not in call["system_prompt"]
+    assert "From your question: You start on 1 March" in body["content"]
     # Every citation left is used in the text
     assert {c["marker"] for c in body["citations"]} == {"S1"}
     conversation = client.get(f"/documents/{document_id}/conversations", headers=alice).json()[0]["id"]
     assert client.get(f"/conversations/{conversation}", headers=alice).json()["messages"][-1]["mode"] == MODE_WORKED
+
+
+def test_a_follow_up_may_use_facts_from_the_askers_earlier_questions(db, client, alice, handbook, fake_ai, monkeypatch):
+    monkeypatch.setattr(settings, "retrieval_min_similarity", -1.0)
+    monkeypatch.setattr(settings, "rewrite_follow_ups", False)
+    document_id = handbook()
+    conversation = client.post(f"/documents/{document_id}/conversations", headers=alice).json()["id"]
+    fake_ai.reply = WORKED
+    first = client.post(f"/conversations/{conversation}/messages", headers=alice, json={"content": ASKED})
+    assert first.status_code == 201, first.text
+    fake_ai.reply = "\n".join([
+        "You'll get 6 days. [S1]",
+        "Rule: The leave year runs from 1 September to 31 August. Joiners get leave in proportion. [S1]",
+        "From your question: You start on 1 March: 6 complete months.",  # from the earlier question
+        "From your question: You work 3 days a week.",  # from this one
+        "From your question: You work 25 hours a week.",  # from neither
+        "Step: 12 × 6 ÷ 12 = 6 [S1]",
+        "Worked out from: 6 days. [S1]",
+    ])
+
+    body = client.post(
+        f"/conversations/{conversation}/messages", headers=alice, json={"content": "And if I work 3 days a week?"}
+    ).json()
+
+    assert body["mode"] == MODE_WORKED
+    assert "From your question: You start on 1 March: 6 complete months." in body["content"]
+    assert "From your question: You work 3 days a week." in body["content"]
+    assert "25 hours" not in body["content"]
 
 
 def test_a_situation_question_answered_plainly_is_a_question_answer(db, client, alice, handbook, fake_ai, monkeypatch):

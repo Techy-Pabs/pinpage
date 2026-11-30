@@ -358,7 +358,8 @@ export type Message = {
   outcome: "answered" | "not_found" | null;
   citations: Citation[] | null;
   // overview: a question about the whole document, answered from its stored overview (not counted)
-  mode: "question" | "page" | "section" | "overview" | null;
+  // worked: the asker's own situation, worked out step by step (see workedLines in answer.ts)
+  mode: "question" | "page" | "section" | "overview" | "worked" | null;
   retrieval_query: string | null;
   /** Not found answers to questions: the closest sections, best first */
   closest_sections?: ClosestSection[] | null;

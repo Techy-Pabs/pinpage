@@ -992,3 +992,82 @@ describe("an overview line's marks", () => {
     expect(onePerPage([])).toEqual([]);
   });
 });
+
+
+describe("worked-out answers", () => {
+  const annual = cite("S1");
+  const carry = cite("S2", { page_start: 11, page_end: 11, section_number: "4.3", section_title: "Carry over" });
+
+  it("numbers each step, labels and mutes the facts from the question, and rules off the result with its label", async () => {
+    const worked = answer(
+      [
+        "You'll get 10 days of annual leave this leave year. [S1]",
+        "Rule: Joiners get leave in proportion to complete months worked. [S1]",
+        "From your question: You start on 1 March: 6 complete months.",
+        "Step: 20 × 6 ÷ 12 = 10 [S1]",
+        "Worked out from 4.1 Annual leave: 10 days of annual leave. [S1]",
+      ].join("\n"),
+      { mode: "worked", citations: [annual] },
+    );
+    workspaceApi([conversation(CONV, "Leave")], { [CONV]: [question("I start on 1 March. How much leave?"), worked] });
+    await openWorkspace();
+
+    const step = await screen.findByText("20 × 6 ÷ 12 = 10", { exact: false });
+    expect(step).toHaveTextContent("Step 1: 20 × 6 ÷ 12 = 10");
+    expect(step).toHaveClass("tabular");
+    expect(screen.queryByText(/^Rule:/)).toBeNull(); // the prefixes are the sheet's, not shown as text
+    const fact = screen.getByText("You start on 1 March: 6 complete months.", { exact: false });
+    expect(fact).toHaveTextContent("From your question: You start on 1 March: 6 complete months.");
+    expect(fact).toHaveClass("text-ink-muted");
+    expect(within(fact).getByText("From your question:")).toHaveClass("font-semibold");
+    expect(screen.queryByText(/Given/)).toBeNull();
+
+    const result = screen.getByText("10 days of annual leave.", { exact: false });
+    expect(result).toHaveClass("font-semibold");
+    expect(within(result).getByText("Worked out from 4.1 Annual leave")).toHaveClass("text-ink-muted");
+    const ruled = result.closest("[data-worked=conclusion]")!;
+    expect(ruled.querySelector(".border-t.border-ink")).not.toBeNull();
+    // Its marks are in the margin like any other line's
+    expect(within(ruled as HTMLElement).getByRole("button", { name: "Open page 10, section 4.1" })).toBeInTheDocument();
+  });
+
+  it("says plainly what the document doesn't cover, with no result", async () => {
+    const uncovered = answer(
+      [
+        "The handbook sets a 40 hour week but doesn't say how overtime is paid. [S1]",
+        "Rule: Full time staff work 40 hours a week. [S1]",
+        "From your question: You work 45 hours a week.",
+        "Not covered: The handbook doesn't mention overtime or how it is paid.",
+      ].join("\n"),
+      { mode: "worked", citations: [cite("S1", { section_number: "2.1", section_title: "Standard working hours" })] },
+    );
+    workspaceApi([conversation(CONV, "Overtime")], { [CONV]: [question("I work 45 hours. Overtime pay?"), uncovered] });
+    await openWorkspace();
+
+    const line = await screen.findByText("The handbook doesn't mention overtime or how it is paid.", { exact: false });
+    expect(within(line).getByText("Not covered:")).toHaveClass("font-semibold");
+    expect(window.document.querySelector("[data-worked=conclusion]")).toBeNull();
+  });
+
+  it("shows the line for steps that couldn't be checked in muted ink", async () => {
+    const unchecked = answer(
+      "You'll get about 10 days. [S1]\nRule: Joiners get leave in proportion. [S2]\nPinpage couldn't check every step, so there's no worked-out total.",
+      { mode: "worked", citations: [annual, carry] },
+    );
+    workspaceApi([conversation(CONV, "Leave")], { [CONV]: [question("I start in March. Leave?"), unchecked] });
+    await openWorkspace();
+
+    expect(await screen.findByText("Pinpage couldn't check every step, so there's no worked-out total.")).toHaveClass("text-ink-muted");
+    expect(window.document.querySelector("[data-worked=conclusion]")).toBeNull();
+  });
+
+  it("a second-chance answer shows what was searched for", async () => {
+    const restated = answer("Full time staff get 20 days of annual leave. [S1]", {
+      retrieval_query: "How many days of annual leave do I get?",
+    });
+    workspaceApi([conversation(CONV, "Leave")], { [CONV]: [question("how many day of anual leave do i get"), restated] });
+    await openWorkspace();
+
+    expect(await screen.findByText("Searched for: How many days of annual leave do I get?")).toHaveClass("text-ink-muted");
+  });
+});

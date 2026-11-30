@@ -57,6 +57,66 @@ export function answerLines(content: string, citations: Citation[] | null): Segm
     .filter((segments) => segments.length > 0);
 }
 
+// --- Worked-out answers -------------------------------------------------------------------------------
+//
+// A worked-out answer (mode "worked") is the same plain text, one item per
+// line, each line starting with its kind. The server has already dropped
+// uncited rules and steps, checked every step's arithmetic, and written the
+// "Worked out from <sections>:" label itself.
+
+export type WorkedKind = "answer" | "rule" | "from_question" | "step" | "conclusion" | "not_covered" | "unchecked";
+
+export type WorkedLine = {
+  kind: WorkedKind;
+  /** The conclusion's label ("Worked out from 4.1 Annual leave"); a step's number ("1") */
+  label: string | null;
+  segments: Segment[];
+};
+
+/** The server's line when a step couldn't be checked (app/services/worked.py FIXED_LINE). */
+export const UNCHECKED_LINE = "Pinpage couldn't check every step, so there's no worked-out total.";
+
+// "Given" is the earlier name of "From your question", in answers saved before the change
+const WORKED_PREFIX = /^(Rule|From your question|Given|Step|Not covered):\s*/;
+const KINDS: Record<string, WorkedKind> = {
+  Rule: "rule",
+  "From your question": "from_question",
+  Given: "from_question",
+  Step: "step",
+  "Not covered": "not_covered",
+};
+const CONCLUSION = /^(Worked out from [^:\n]+):\s*/;
+
+/** A worked-out answer's lines, each with its kind and its segments (prefixes removed). */
+export function workedLines(content: string, citations: Citation[] | null): WorkedLine[] {
+  const byMarker = new Map((citations ?? []).map((citation) => [citation.marker.toUpperCase(), citation]));
+  const lines: WorkedLine[] = [];
+  let steps = 0;
+  for (const raw of content.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    let kind: WorkedKind = "answer";
+    let label: string | null = null;
+    let text = line;
+    const conclusion = line.match(CONCLUSION);
+    const prefix = line.match(WORKED_PREFIX);
+    if (conclusion) {
+      kind = "conclusion";
+      label = conclusion[1];
+      text = line.slice(conclusion[0].length);
+    } else if (prefix) {
+      kind = KINDS[prefix[1]];
+      text = line.slice(prefix[0].length);
+      if (kind === "step") label = String(++steps);
+    } else if (line === UNCHECKED_LINE) {
+      kind = "unchecked";
+    }
+    const segments = lineSegments(text, byMarker);
+    if (segments.length) lines.push({ kind, label, segments });
+  }
+  return lines;
+}
+
 // --- Marks --------------------------------------------------------------------------------------------
 
 /** "p. 10", or "pp. 10–11" for a range. */

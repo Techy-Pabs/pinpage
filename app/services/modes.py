@@ -431,12 +431,13 @@ def closest_sections(chunks: list[RetrievedChunk], floor: float, limit: int = 3)
 
 def answer_question(
     db: Session, ai: AIClient, user_id: uuid.UUID, document: Document, history: list[ChatMessage],
-    question: str, retrieval_text: str, *, worked: bool = False,
+    question: str, retrieval_text: str, *, worked: bool = False, asked: str | None = None,
 ) -> Answer:
     """Retrieval with retrieval_text (the question, its rewrite or its
     restatement); the answer prompt gets question, the user's own words.
     worked: the question describes the asker's situation, so the answer may
-    apply the rules step by step (see app/services/worked.py)."""
+    apply the rules step by step (see app/services/worked.py). asked: the
+    user's question as they wrote it, when question has more after it."""
     [vector] = ai.embed_batch([retrieval_text], "query")
     scored = scored_chunks(db, user_id, document.id, vector, top_k=settings.retrieval_top_k)
     chunks = above_cutoff(scored, settings.retrieval_min_similarity, document.id)
@@ -453,7 +454,13 @@ def answer_question(
         ai, prompt, [*history, {"role": "user", "content": question}], max_tokens, len(chunks),
         "Worked-out" if worked else "Question",
     )
-    answer = _worked_or_cited(reply, chunks) if worked else cited_or_not_found(reply, chunks, MODE_QUESTION)
+    if worked:
+        # The facts a worked-out answer takes from the question must be the user's own:
+        # this question and their earlier ones in the conversation
+        earlier = [message["content"] for message in history if message["role"] == "user"]
+        answer = _worked_or_cited(reply, chunks, "\n".join([*earlier, asked or question]))
+    else:
+        answer = cited_or_not_found(reply, chunks, MODE_QUESTION)
     answer.retrieved = chunks
     if answer.outcome == OUTCOME_NOT_FOUND:
         # The model found nothing in them: these were still the closest sections
@@ -461,11 +468,11 @@ def answer_question(
     return answer
 
 
-def _worked_or_cited(reply: str, chunks: list[RetrievedChunk]) -> Answer:
+def _worked_or_cited(reply: str, chunks: list[RetrievedChunk], asked: str) -> Answer:
     """A worked-out reply after its checks: mode worked if it used the
     worked-out lines, question if it answered as usual."""
     cited = cite(reply, chunks)
-    checked = check_worked_out(cited.text, cited.citations)
+    checked = check_worked_out(cited.text, cited.citations, asked)
     used = {citation["marker"] for citation in cited.citations if f"[{citation['marker']}]" in checked.text}
     citations = [citation for citation in cited.citations if citation["marker"] in used]
     if not citations:
@@ -554,9 +561,11 @@ def _answer_message(
 def _answer_request(
     db: Session, ai: AIClient, user_id: uuid.UUID, document: Document, history: list[ChatMessage],
     sections: list[SectionInfo], request: ParsedRequest, question: str, retrieval_text: str, worked: bool,
+    asked: str | None = None,
 ) -> Answer:
     """The answer in the request's mode. question is what the answer prompt
-    gets; retrieval_text is what is searched for."""
+    gets; retrieval_text is what is searched for; asked is the user's own
+    question, when question has a restatement after it."""
     if request.mode == MODE_OVERVIEW:
         # Reached through a rewrite or a restatement: AI requests were used, so not free
         answer = answer_overview(db, document, request)
@@ -568,7 +577,7 @@ def _answer_request(
     if request.mode == MODE_SECTION:
         return answer_section(db, ai, user_id, document, request, sections, history, question)
     # Embed, retrieve from this document only, answer with citations
-    return answer_question(db, ai, user_id, document, history, question, retrieval_text, worked=worked)
+    return answer_question(db, ai, user_id, document, history, question, retrieval_text, worked=worked, asked=asked)
 
 
 def _wants_second_chance(answer: Answer) -> bool:
@@ -603,7 +612,7 @@ def _second_chance(
     try:
         answer = _answer_request(
             db, ai, user_id, document, history, sections, request,
-            f"{question}\n\nIn other words: {restated}", restated, worked,
+            f"{question}\n\nIn other words: {restated}", restated, worked, asked=question,
         )
     except AIServiceError:
         db.rollback()

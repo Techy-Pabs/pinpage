@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { answerLines, markLabel, pageMark, sectionMark, type Segment } from "../answer";
+import { answerLines, markLabel, pageMark, sectionMark, workedLines, type Segment } from "../answer";
 import type { Citation, ClosestSection, Message } from "../api";
 
 /** What the sheet shows, oldest first. */
@@ -162,6 +162,10 @@ function Answer({ answer, entryKey, openMark, onOpenMark, onClosestSection }: An
     );
   }
 
+  if (answer.mode === "worked") {
+    return <WorkedAnswer answer={answer} entryKey={entryKey} openMark={openMark} onOpenMark={onOpenMark} />;
+  }
+
   const lines = answerLines(answer.content, answer.citations);
   return (
     <div data-outcome="answered" data-mode={answer.mode ?? undefined}>
@@ -184,8 +188,13 @@ function Answer({ answer, entryKey, openMark, onOpenMark, onClosestSection }: An
 
 type SegmentRowProps = {
   segment: Segment;
-  /** Shown in SemiBold before the text: an overview section's number and title */
+  /** Shown on its own line above the text: an overview section's name, a worked-out result's label */
   lead?: string;
+  leadClassName?: string;
+  /** Inline before the text: a step's number, "Not covered:" */
+  before?: ReactNode;
+  /** Replaces the text's colour or weight: muted for a fact from the question, SemiBold for a result */
+  textClassName?: string;
   segmentKey: string;
   openMark: string | null;
   onOpenMark: (key: string, citation: Citation) => void;
@@ -193,7 +202,9 @@ type SegmentRowProps = {
 
 /** One sentence (or run of text) and its marks. Hovering or focusing a mark
     tints that mark and the sentence together. */
-export function SegmentRow({ segment, lead, segmentKey, openMark, onOpenMark }: SegmentRowProps) {
+export function SegmentRow({
+  segment, lead, leadClassName = "font-semibold", before, textClassName = "text-ink", segmentKey, openMark, onOpenMark,
+}: SegmentRowProps) {
   const [active, setActive] = useState(false);
   const tint = active ? "bg-examiner-tint" : "";
 
@@ -234,11 +245,97 @@ export function SegmentRow({ segment, lead, segmentKey, openMark, onOpenMark }: 
         })}
       </div>
       <p
-        className={`max-w-answer self-start rounded-sheet py-1 text-answer-phone break-words whitespace-pre-wrap text-ink transition-colors duration-150 md:text-answer ${tint}`}
+        className={`max-w-answer self-start rounded-sheet py-1 text-answer-phone break-words whitespace-pre-wrap transition-colors duration-150 md:text-answer ${textClassName} ${tint}`}
       >
-        {lead && <span className="block font-semibold">{lead}</span>}
+        {lead && <span className={`block ${leadClassName}`}>{lead}</span>}
+        {before}
         {segment.text}
       </p>
+    </div>
+  );
+}
+
+/** A worked-out answer: the rules it uses, the facts from the question, each
+    calculation numbered on its own line, and the result ruled off like a
+    total under a sum, labelled with the sections it was worked out from. */
+function WorkedAnswer({ answer, entryKey, openMark, onOpenMark }: Omit<AnswerProps, "onClosestSection">) {
+  const lines = workedLines(answer.content, answer.citations);
+  return (
+    <div data-outcome="answered" data-mode="worked">
+      {lines.map((line, index) => {
+        const rows = line.segments.map((segment, part) => {
+          const key = `${entryKey}:${index}:${part}`;
+          const first = part === 0;
+          const shared = { segment, segmentKey: key, openMark, onOpenMark };
+          switch (line.kind) {
+            case "step":
+              return (
+                <SegmentRow
+                  key={key}
+                  {...shared}
+                  textClassName="text-ink tabular"
+                  before={
+                    first ? (
+                      <>
+                        <span aria-hidden="true" className="mr-2 inline-block min-w-4 text-small text-ink-muted tabular">
+                          {line.label}
+                        </span>
+                        <span className="sr-only">Step {line.label}: </span>
+                      </>
+                    ) : undefined
+                  }
+                />
+              );
+            case "from_question":
+              return (
+                <SegmentRow
+                  key={key}
+                  {...shared}
+                  textClassName="text-ink-muted"
+                  before={first ? <span className="font-semibold">From your question: </span> : undefined}
+                />
+              );
+            case "unchecked":
+              return <SegmentRow key={key} {...shared} textClassName="text-ink-muted" />;
+            case "not_covered":
+              return (
+                <SegmentRow
+                  key={key}
+                  {...shared}
+                  before={first ? <span className="font-semibold">Not covered: </span> : undefined}
+                />
+              );
+            case "conclusion":
+              return (
+                <SegmentRow
+                  key={key}
+                  {...shared}
+                  lead={first ? (line.label ?? undefined) : undefined}
+                  leadClassName="text-small font-semibold text-ink-muted"
+                  textClassName="font-semibold text-ink"
+                />
+              );
+            default:
+              return <SegmentRow key={key} {...shared} />;
+          }
+        });
+        if (line.kind === "conclusion") {
+          return (
+            <div key={index} className="pt-3" data-worked="conclusion">
+              <div className={ROW}>
+                <div />
+                <div aria-hidden="true" className="max-w-answer border-t border-ink" />
+              </div>
+              <div className="pt-2">{rows}</div>
+            </div>
+          );
+        }
+        return (
+          <div key={index} className={index === 0 ? "pt-3" : "pt-2"} data-worked={line.kind}>
+            {rows}
+          </div>
+        );
+      })}
     </div>
   );
 }
