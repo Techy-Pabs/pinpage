@@ -186,6 +186,25 @@ function Answer({ answer, entryKey, openMark, onOpenMark, onClosestSection }: An
   );
 }
 
+/** "p. 10" on one line. A range may wrap where a narrow margin needs it:
+    after "pp." ("pp." above "10–11" in the phone's 56 px margin, whose 6 px
+    padding to the rule leaves room for "10–11"), and on a phone after the
+    dash too ("100–" above "101") when the pages have three digits. */
+function PageMark({ citation }: { citation: Citation }) {
+  if (citation.page_start === citation.page_end) {
+    return <span className="whitespace-nowrap">{pageMark(citation)}</span>;
+  }
+  return (
+    <>
+      <span className="whitespace-nowrap">pp.</span>{" "}
+      {/* A line may break after the dash; above phone width the pages stay together */}
+      <span className="md:whitespace-nowrap">
+        {citation.page_start}–{citation.page_end}
+      </span>
+    </>
+  );
+}
+
 type SegmentRowProps = {
   segment: Segment;
   /** Shown on its own line above the text: an overview section's name, a worked-out result's label */
@@ -226,16 +245,16 @@ export function SegmentRow({
               onMouseLeave={() => setActive(false)}
               onFocus={() => setActive(true)}
               onBlur={() => setActive(false)}
-              className={`group/mark flex w-[calc(100%-1px)] min-h-11 flex-col items-end justify-center rounded-l-sheet py-1 pr-2.5 pl-1 text-right transition-colors duration-150 hover:bg-examiner-tint focus-visible:bg-examiner-tint ${
+              className={`group/mark flex w-[calc(100%-1px)] min-h-11 flex-col items-end justify-center rounded-l-sheet py-1 pr-1.5 pl-0.5 text-right md:pr-2.5 md:pl-1 transition-colors duration-150 hover:bg-examiner-tint focus-visible:bg-examiner-tint ${
                 open ? "bg-examiner-tint" : ""
               }`}
             >
               <span
-                className={`text-mark whitespace-nowrap text-examiner tabular group-hover/mark:underline group-focus-visible/mark:underline ${
+                className={`text-mark text-examiner tabular group-hover/mark:underline group-focus-visible/mark:underline ${
                   open ? "underline" : ""
                 }`}
               >
-                {pageMark(citation)}
+                <PageMark citation={citation} />
               </span>
               <span className="block max-w-full truncate text-mark-section text-ink-muted tabular">
                 {sectionMark(citation)}

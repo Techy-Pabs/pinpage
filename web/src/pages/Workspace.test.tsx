@@ -130,6 +130,31 @@ describe("the answer sheet", () => {
     expect(screen.getByRole("button", { name: "Leave" })).toHaveAttribute("aria-current", "true");
   });
 
+  it("lets a page range wrap in a narrow margin: after pp., and on a phone after the dash, never inside a number", async () => {
+    workspaceApi([conversation(CONV, "Leave")], {
+      [CONV]: [
+        question("Leave?"),
+        answer("Staff get 20 days [S1]. Unused days can be carried over [S2].", {
+          citations: [cite("S1"), cite("S2", { page_start: 100, page_end: 101, section_number: "4.3" })],
+        }),
+      ],
+    });
+    await openWorkspace();
+
+    const single = await screen.findByRole("button", { name: "Open page 10, section 4.1" });
+    const range = screen.getByRole("button", { name: "Open pages 100 to 101, section 4.3" });
+    expect(range).toHaveTextContent("pp. 100–101");
+    const mark = range.firstElementChild!;
+    const [prefix, pages] = Array.from(mark.querySelectorAll("span"));
+    expect(prefix).toHaveTextContent("pp.");
+    expect(prefix).toHaveClass("whitespace-nowrap");
+    expect(mark).not.toHaveClass("whitespace-nowrap"); // the mark may wrap after "pp." and, on a phone, after the dash
+    expect(pages).toHaveTextContent("100–101");
+    expect(pages).toHaveClass("md:whitespace-nowrap"); // above phone width the pages stay together
+    expect(single.firstElementChild!.querySelector("span")).toHaveClass("whitespace-nowrap");
+    expect(single.firstElementChild).toHaveTextContent("p. 10");
+  });
+
   it("tints a mark's sentence while the mark is hovered or focused", async () => {
     workspaceApi([conversation(CONV, "Leave")], {
       [CONV]: [question("Leave?"), answer("Staff get 20 days [S1]. Ask your manager first.")],

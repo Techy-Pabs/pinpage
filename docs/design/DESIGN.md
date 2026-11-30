@@ -39,7 +39,7 @@ Numbers in lists and tables use tabular figures.
 ## Layout
 
 - Desktop workspace: cover bar 56 px. Below it is a wrapping row: section rail 264 px, answer sheet (flex 999 1 560px), PDF viewer (flex 1 1 420px, max 520). 20 px gaps on the desk.
-- Answer sheet grid: `88px | 1fr` with a 24 px gap. The margin column has `border-right: 1px margin-rule`. Marks are right-aligned, with 10 px of padding to the rule. On phone the grid is `56px | 1fr` with a 14 px gap.
+- Answer sheet grid: `88px | 1fr` with a 24 px gap. The margin column has `border-right: 1px margin-rule`. Marks are right-aligned, with 10 px of padding to the rule. On phone the grid is `56px | 1fr` with a 14 px gap, and marks have 6 px of padding to the rule. A page range wraps after "pp." (on phone, also after the dash for three-digit pages), never inside a number.
 - Composer at the foot of the sheet, aligned to the answer column (112 px left pad). The usage count and the wait note are two separate lines.
 - Phone: cover bar with back, title and menu, then tabs (Answers | Page N) at 44 px each. Tapping a margin mark switches to the Page tab with the passage marked.
 - Radius 3 px everywhere. Shadows are soft and offset (0 1px 2px plus 0 4–6px 12–18px, low alpha). No coloured left borders.
