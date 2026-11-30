@@ -324,6 +324,12 @@ export function deleteDocument(id: string): Promise<void> {
   return request<void>("DELETE", `/documents/${encodeURIComponent(id)}`);
 }
 
+/** DELETE /conversations/{id}: the conversation and its messages. Today's
+    question count is kept apart from them, so it doesn't change. */
+export function deleteConversation(id: string): Promise<void> {
+  return request<void>("DELETE", `/conversations/${encodeURIComponent(id)}`);
+}
+
 export function getLimits(): Promise<Limits> {
   return request<Limits>("GET", "/limits");
 }

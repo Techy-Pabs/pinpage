@@ -4,6 +4,7 @@ import { suggestions, summariseRequest, waitLabel } from "../answer";
 import {
   ApiError,
   askQuestion,
+  deleteConversation,
   getConversation,
   getDocument,
   getOverview,
@@ -394,6 +395,24 @@ export function WorkspacePage() {
     }
   }
 
+  /** Deletes a conversation from the rail. The newest one left opens if it was
+      the open one (or a new one if none are left); today's question count is
+      kept apart from conversations, so it isn't fetched again. */
+  async function removeConversation(id: string) {
+    try {
+      await deleteConversation(id);
+    } catch (error) {
+      // Already gone counts as deleted; anything else keeps it, and says why
+      if (!(error instanceof ApiError && error.status === 404)) throw new Error(messageOf(error), { cause: error });
+    }
+    setConversations((list) => (list ?? []).filter((conversation) => conversation.id !== id));
+    if (id === active) {
+      createdHere.current = null;
+      setParams({}, { replace: true }); // the newest left, or a new conversation
+    }
+    setAnnouncement("Conversation deleted.");
+  }
+
   /** id: a conversation, or NEW */
   function openConversation(id: string) {
     if (id === active) return;
@@ -555,6 +574,8 @@ export function WorkspacePage() {
             }}
             onNewConversation={() => openConversation(NEW)}
             onOpenConversation={openConversation}
+            onDeleteConversation={removeConversation}
+            busyConversation={asking ? active : null}
             // Sticky only once the rail, sheet and viewer fit side by side; below that the viewer wraps under them
             className={`w-full rounded-sheet bg-sheet p-5 shadow-panel md:flex md:w-[264px] md:shrink-0 min-[1340px]:sticky min-[1340px]:top-5 min-[1340px]:max-h-[calc(100dvh-6rem)] min-[1340px]:overflow-y-auto ${
               railOpen ? "flex" : "hidden"

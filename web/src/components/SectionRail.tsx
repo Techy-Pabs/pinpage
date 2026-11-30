@@ -1,5 +1,7 @@
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import type { Conversation, PinpageDocument, Section } from "../api";
-import { TickIcon } from "./icons";
+import { BinIcon, TickIcon } from "./icons";
+import { AlertIcon } from "./TextField";
 
 type RailProps = {
   id: string;
@@ -13,8 +15,17 @@ type RailProps = {
   onSummarise: (section: Section) => void;
   onNewConversation: () => void;
   onOpenConversation: (id: string) => void;
+  /** Deletes it; rejects with an Error whose message says why it couldn't */
+  onDeleteConversation: (id: string) => Promise<void>;
+  /** The conversation waiting for an answer, which can't be deleted until it comes */
+  busyConversation: string | null;
   className?: string;
 };
+
+/** Where focus goes once the rail has rendered again. */
+type FocusNext =
+  | { kind: "delete"; id: string } // back to a row's delete button (Keep it)
+  | { kind: "after"; id: string; index: number }; // the row that takes a deleted one's place
 
 /** The left rail: the document's page count and status, its numbered
     sections (each with Summarise), and your conversations with it. */
@@ -29,9 +40,59 @@ export function SectionRail({
   onSummarise,
   onNewConversation,
   onOpenConversation,
+  onDeleteConversation,
+  busyConversation,
   className = "",
 }: RailProps) {
   const body = (sections ?? []).filter((section) => section.kind === "body");
+  const [confirming, setConfirming] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const openButtons = useRef(new Map<string, HTMLButtonElement>());
+  const deleteButtons = useRef(new Map<string, HTMLButtonElement>());
+  const newButton = useRef<HTMLButtonElement>(null);
+  const focusNext = useRef<FocusNext | null>(null);
+
+  // Focus after a confirm closes, once the list shows the change
+  useEffect(() => {
+    const next = focusNext.current;
+    if (!next || confirming !== null) return;
+    if (next.kind === "delete") {
+      focusNext.current = null;
+      deleteButtons.current.get(next.id)?.focus();
+      return;
+    }
+    if (conversations.some((conversation) => conversation.id === next.id)) return; // not gone yet
+    focusNext.current = null;
+    const after = conversations[next.index] ?? conversations[next.index - 1];
+    (after ? openButtons.current.get(after.id) : newButton.current)?.focus();
+  }, [conversations, confirming]);
+
+  function ask(id: string) {
+    setDeleteError(null);
+    setConfirming(id);
+  }
+
+  function keep(id: string) {
+    setConfirming(null);
+    setDeleteError(null);
+    focusNext.current = { kind: "delete", id };
+  }
+
+  async function remove(id: string) {
+    const index = conversations.findIndex((conversation) => conversation.id === id);
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await onDeleteConversation(id);
+      focusNext.current = { kind: "after", id, index };
+      setConfirming(null);
+    } catch (error) {
+      setDeleteError(error instanceof Error ? error.message : "Something went wrong. Try again.");
+    } finally {
+      setDeleting(false);
+    }
+  }
 
   return (
     <aside id={id} aria-label="Sections and conversations" className={`flex flex-col gap-6 ${className}`}>
@@ -86,6 +147,7 @@ export function SectionRail({
           Conversations
         </h2>
         <button
+          ref={newButton}
           type="button"
           onClick={onNewConversation}
           className="inline-flex h-11 items-center justify-center rounded-sheet border border-ballpoint bg-sheet px-4 text-body font-semibold text-ballpoint transition-colors duration-150 hover:bg-ballpoint-tint"
@@ -96,17 +158,48 @@ export function SectionRail({
           <ul className="flex flex-col">
             {conversations.map((conversation) => {
               const current = activeConversation === conversation.id;
+              if (confirming === conversation.id) {
+                return (
+                  <li key={conversation.id}>
+                    <ConfirmDelete
+                      title={conversation.title}
+                      deleting={deleting}
+                      error={deleteError}
+                      onDelete={() => void remove(conversation.id)}
+                      onKeep={() => keep(conversation.id)}
+                    />
+                  </li>
+                );
+              }
               return (
-                <li key={conversation.id}>
+                <li key={conversation.id} className="flex items-start gap-1">
                   <button
+                    ref={(element) => {
+                      if (element) openButtons.current.set(conversation.id, element);
+                      else openButtons.current.delete(conversation.id);
+                    }}
                     type="button"
                     aria-current={current ? "true" : undefined}
                     onClick={() => onOpenConversation(conversation.id)}
-                    className={`flex min-h-11 w-full items-center rounded-sheet px-2 py-2 text-left text-body text-ink hover:bg-ballpoint-tint ${
+                    className={`flex min-h-11 min-w-0 flex-1 items-center rounded-sheet px-2 py-2 text-left text-body text-ink hover:bg-ballpoint-tint ${
                       current ? "bg-ballpoint-tint font-medium" : ""
                     }`}
                   >
                     <span className="line-clamp-2 break-words">{conversation.title}</span>
+                  </button>
+                  <button
+                    ref={(element) => {
+                      if (element) deleteButtons.current.set(conversation.id, element);
+                      else deleteButtons.current.delete(conversation.id);
+                    }}
+                    type="button"
+                    aria-label={`Delete conversation: ${conversation.title}`}
+                    title="Delete conversation"
+                    disabled={busyConversation === conversation.id || confirming !== null}
+                    onClick={() => ask(conversation.id)}
+                    className="inline-flex size-11 shrink-0 items-center justify-center rounded-sheet text-ink-muted transition-colors duration-150 hover:bg-desk hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <BinIcon />
                   </button>
                 </li>
               );
@@ -115,5 +208,68 @@ export function SectionRail({
         )}
       </section>
     </aside>
+  );
+}
+
+type ConfirmDeleteProps = {
+  title: string;
+  deleting: boolean;
+  error: string | null;
+  onDelete: () => void;
+  onKeep: () => void;
+};
+
+/** The inline delete confirm: the row itself asks, no modal. Keep it is
+    focused first, so a stray Enter keeps the conversation; Escape keeps it too. */
+function ConfirmDelete({ title, deleting, error, onDelete, onKeep }: ConfirmDeleteProps) {
+  const keepButton = useRef<HTMLButtonElement>(null);
+  const questionId = useId();
+
+  useEffect(() => {
+    keepButton.current?.focus();
+  }, []);
+
+  function onKeyDown(event: KeyboardEvent) {
+    if (event.key === "Escape" && !deleting) onKeep();
+  }
+
+  return (
+    <div
+      role="group"
+      aria-labelledby={questionId}
+      onKeyDown={onKeyDown}
+      className="flex flex-col gap-3 rounded-sheet bg-examiner-tint px-3 py-3"
+    >
+      <p className="line-clamp-2 break-words text-small text-ink-muted">{title}</p>
+      <p id={questionId} className="text-body text-ink">
+        <span className="font-semibold">Delete this conversation?</span> Its questions and answers are removed. This
+        can't be undone.
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={onDelete}
+          disabled={deleting}
+          className="inline-flex h-11 items-center rounded-sheet bg-examiner px-4 text-body font-semibold text-sheet transition-opacity duration-150 hover:bg-examiner/90 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          {deleting ? "Deleting…" : "Delete conversation"}
+        </button>
+        <button
+          ref={keepButton}
+          type="button"
+          onClick={onKeep}
+          disabled={deleting}
+          className="inline-flex h-11 items-center justify-center rounded-sheet border border-ballpoint bg-sheet px-4 text-body font-semibold text-ballpoint transition-colors duration-150 hover:bg-ballpoint-tint disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          Keep it
+        </button>
+      </div>
+      {error && (
+        <p className="flex items-start gap-1.5 text-small text-examiner">
+          <AlertIcon />
+          <span>{error}</span>
+        </p>
+      )}
+    </div>
   );
 }

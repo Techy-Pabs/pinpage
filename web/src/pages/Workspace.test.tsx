@@ -500,6 +500,142 @@ describe("conversations", () => {
   });
 });
 
+describe("deleting a conversation", () => {
+  const NEWEST = "44444444-4444-4444-8444-444444444444";
+  const three = () => [conversation(NEWEST, "Sick pay"), conversation(CONV, "Leave"), conversation(OLDER, "Pay")];
+  const messagesOf = {
+    [NEWEST]: [question("Sick pay?"), answer("Full pay for 10 days [S1].")],
+    [CONV]: [question("Leave?"), answer("Staff get 20 days [S1].")],
+    [OLDER]: [question("When is payday?"), answer("Salaries are paid on the 28th [S1].")],
+  };
+  const deleteOf = (name: string) => screen.getByRole("button", { name: `Delete conversation: ${name}` });
+  const confirm = () => screen.getByRole("group", { name: /Delete this conversation\?/ });
+
+  it("asks inside the rail, Keep it first, and Keep it or Escape change nothing", async () => {
+    const api = workspaceApi(three(), messagesOf);
+    const user = userEvent.setup();
+    await openWorkspace();
+    await screen.findByText("Full pay for 10 days.");
+
+    await user.click(deleteOf("Leave"));
+    expect(confirm()).toHaveTextContent(
+      "Delete this conversation? Its questions and answers are removed. This can't be undone.",
+    );
+    expect(within(confirm()).getByRole("button", { name: "Delete conversation" })).toBeInTheDocument();
+    expect(within(confirm()).getByRole("button", { name: "Keep it" })).toHaveFocus();
+    expect(screen.queryByRole("dialog")).toBeNull(); // no modal
+
+    await user.click(within(confirm()).getByRole("button", { name: "Keep it" }));
+    expect(screen.queryByRole("group", { name: /Delete this conversation/ })).toBeNull();
+    expect(deleteOf("Leave")).toHaveFocus();
+
+    await user.click(deleteOf("Leave"));
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("group", { name: /Delete this conversation/ })).toBeNull();
+    expect(deleteOf("Leave")).toHaveFocus();
+    expect(api.count(`DELETE /conversations/${CONV}`)).toBe(0);
+  });
+
+  it("deleting the open conversation opens the next newest, and focus goes to the row in its place", async () => {
+    const api = workspaceApi(three(), messagesOf, { [`DELETE /conversations/${NEWEST}`]: { status: 204 } });
+    const user = userEvent.setup();
+    await openWorkspace();
+    await screen.findByText("Full pay for 10 days."); // the newest is open
+
+    await user.click(deleteOf("Sick pay"));
+    await user.click(within(confirm()).getByRole("button", { name: "Delete conversation" }));
+
+    expect(await screen.findByText("Staff get 20 days.")).toBeInTheDocument();
+    expect(screen.queryByText("Full pay for 10 days.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Sick pay" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Leave" })).toHaveAttribute("aria-current", "true");
+    expect(screen.getByRole("button", { name: "Leave" })).toHaveFocus();
+    expect(screen.getByText("Conversation deleted.")).toBeInTheDocument();
+    expect(api.count(`DELETE /conversations/${NEWEST}`)).toBe(1);
+  });
+
+  it("deleting a conversation that isn't open leaves the open one as it is", async () => {
+    const api = workspaceApi(three(), messagesOf, { [`DELETE /conversations/${OLDER}`]: { status: 204 } });
+    const user = userEvent.setup();
+    await openWorkspace(`/documents/${DOC}?c=${CONV}`);
+    await screen.findByText("Staff get 20 days.");
+
+    await user.click(deleteOf("Pay"));
+    await user.click(within(confirm()).getByRole("button", { name: "Delete conversation" }));
+
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Pay" })).toBeNull());
+    expect(screen.getByText("Staff get 20 days.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Leave" })).toHaveAttribute("aria-current", "true");
+    expect(api.count(`GET /conversations/${CONV}`)).toBe(1); // not loaded again
+    // The last row went: focus moves to the row before it
+    expect(screen.getByRole("button", { name: "Leave" })).toHaveFocus();
+  });
+
+  it("deleting the only conversation opens a new one, with focus on New conversation", async () => {
+    workspaceApi([conversation(CONV, "Leave")], messagesOf, { [`DELETE /conversations/${CONV}`]: { status: 204 } });
+    const user = userEvent.setup();
+    await openWorkspace();
+    await screen.findByText("Staff get 20 days.");
+
+    await user.click(deleteOf("Leave"));
+    await user.click(within(confirm()).getByRole("button", { name: "Delete conversation" }));
+
+    expect(await screen.findByText("You could ask")).toBeInTheDocument();
+    expect(screen.queryByText("Staff get 20 days.")).toBeNull();
+    expect(screen.getByRole("button", { name: "New conversation" })).toHaveFocus();
+    expect(screen.getByTestId("where")).not.toHaveTextContent("?c=");
+  });
+
+  it("doesn't change today's question count", async () => {
+    const api = workspaceApi(three(), messagesOf, { [`DELETE /conversations/${NEWEST}`]: { status: 204 } });
+    const user = userEvent.setup();
+    await openWorkspace();
+    await screen.findByText("Full pay for 10 days.");
+    const before = usageLine()?.textContent;
+
+    await user.click(deleteOf("Sick pay"));
+    await user.click(within(confirm()).getByRole("button", { name: "Delete conversation" }));
+    await screen.findByText("Staff get 20 days.");
+
+    expect(usageLine()?.textContent).toBe(before);
+    expect(before).toContain("12 of 20");
+    expect(api.count("GET /usage")).toBe(1); // only when the page opened
+  });
+
+  it("keeps the conversation and says why when deleting fails", async () => {
+    workspaceApi(three(), messagesOf, {
+      [`DELETE /conversations/${CONV}`]: { status: 500, body: errorBody("internal_error", "Something went wrong on our side.") },
+    });
+    const user = userEvent.setup();
+    await openWorkspace();
+    await screen.findByText("Full pay for 10 days.");
+
+    await user.click(deleteOf("Leave"));
+    await user.click(within(confirm()).getByRole("button", { name: "Delete conversation" }));
+
+    expect(await within(confirm()).findByText("Pinpage had a problem on its side. Try again in a moment.")).toBeInTheDocument();
+    expect(within(confirm()).getByRole("button", { name: "Delete conversation" })).toBeEnabled();
+    await user.click(within(confirm()).getByRole("button", { name: "Keep it" }));
+    expect(screen.getByRole("button", { name: "Leave" })).toBeInTheDocument();
+  });
+
+  it("can't delete the open conversation while it waits for an answer", async () => {
+    const reply = deferred();
+    workspaceApi([conversation(CONV, "Leave"), conversation(OLDER, "Pay")], messagesOf, {
+      [`POST /conversations/${CONV}/messages`]: reply.handler,
+    });
+    await openWorkspace();
+    await screen.findByText("Staff get 20 days.");
+
+    await type("How many days of leave?");
+
+    expect(deleteOf("Leave")).toBeDisabled();
+    expect(deleteOf("Pay")).toBeEnabled();
+    await reply.send({ status: 201, body: answer("Staff get 20 days [S1].") });
+    expect(deleteOf("Leave")).toBeEnabled();
+  });
+});
+
 // --- The page viewer in the workspace --------------------------------------------------------------
 
 describe("the page viewer", () => {

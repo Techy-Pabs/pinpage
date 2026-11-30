@@ -17,3 +17,13 @@ export function UploadIcon() {
     </svg>
   );
 }
+
+export function BinIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4 shrink-0" fill="none">
+      <path d="M2.75 4.25h10.5M6.25 4.25V2.75h3.5v1.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M4 4.25l.6 8.1c.04.5.46.9.97.9h4.86c.51 0 .93-.4.97-.9L12 4.25" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+      <path d="M6.75 7v3.75M9.25 7v3.75" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  );
+}
