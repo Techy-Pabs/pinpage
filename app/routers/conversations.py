@@ -18,7 +18,6 @@ from app.schemas.conversation import (
     QuestionRequest,
 )
 from app.services import answering, modes
-from app.services.requests import MODE_OVERVIEW
 from app.services import conversations as convs
 from app.services.ai import AIClient, AIServiceError
 
@@ -175,9 +174,17 @@ def ask_question(
       first N main points of its stored overview (with a line per section for
       a summary), with their page marks. No AI request, and not counted.
       Until the overview is written, it is answered as a question.
+    - worked: a question about the asker's own situation ("I work 3 days a
+      week and start on 1 March…"): the document's rules applied step by
+      step, every step cited and its arithmetic checked.
+
+    A follow up is rewritten to stand alone and routed again on the rewrite.
+    A question that would be not found is restated once (spelling corrected)
+    and routed and searched again; retrieval_query is then the restatement.
 
     Answers 201 with the answer; the question and answer are saved together,
-    and count as one question however many AI requests the answer used. A not
+    and count as one question however many AI requests the answer used
+    (an overview reached through a rewrite or a restatement counts too). A not
     found answer to a question lists closest_sections: where to look instead.
     429 daily_limit_reached after DAILY_QUESTIONS_PER_USER questions in a
     day (UTC); 503 ai_unavailable, with nothing saved, if the AI can't answer.
@@ -216,7 +223,7 @@ def ask_question(
     locked = convs.find_visible_conversation(db, current_user.id, conversation.id, lock=True)
     if locked is None:  # deleted, or its document became unreachable, meanwhile
         raise conversation_not_found()
-    counted = answer.mode != MODE_OVERVIEW  # an overview answer used no AI request
+    counted = not answer.free  # only an answer from the stored overview with no AI request is free
     if counted and answering.questions_today(db, current_user.id) >= settings.daily_questions_per_user:
         raise daily_limit_reached()  # another question got there first
     reply_message = answering.save_pair(

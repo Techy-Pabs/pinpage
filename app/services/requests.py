@@ -11,6 +11,9 @@ Modes:
   "give me 2 main things I should know", "summarise the handbook"), with no
   topic of its own; answered from the document's stored overview
 - question: anything else, answered by retrieval as before
+- worked: a question about the asker's own situation ("I work 3 days a
+  week…"), answered by retrieval with the rules applied step by step. Not
+  chosen here: parse_request says question, and situation_question decides
 """
 
 import re
@@ -20,6 +23,7 @@ MODE_QUESTION = "question"
 MODE_PAGE = "page"
 MODE_SECTION = "section"
 MODE_OVERVIEW = "overview"
+MODE_WORKED = "worked"
 
 # Words that don't make a title match ("the leave policy" is "leave")
 TITLE_STOPWORDS = {"the", "and", "of", "policy", "section"}
@@ -189,7 +193,7 @@ _NOT_A_TOPIC = {
     *"what whats are is the a an of in on this these that it its to me give tell show list please can could you i "
      "my we us our should must need do does about for from with and or be there any all whole entire so far "
      "know read reading want would like just quick short brief briefly overall general really some really "
-     "most important key main biggest top thing point takeaway rule message idea fact topic lesson part "
+     "most important key main biggest top single only thing point takeaway rule message idea fact topic lesson part "
      "summarise summarize summary overview sum up tldr tl dr cover essential basic everything anything "
      "handbook document doc guide policy pdf file manual booklet text "
      "staff member employee new starter joiner teacher worker colleague people someone everyone person reader "
@@ -198,7 +202,13 @@ _NOT_A_TOPIC = {
 }
 
 
+# "the single most important thing": one point. "The most important thing" alone means all of them
+_SINGLE = re.compile(rf"\bsingle\s+(?:most important|important|key|main|biggest)\s+{_THINGS}", re.IGNORECASE)
+
+
 def _count_in(question: str) -> int | None:
+    if _SINGLE.search(question):
+        return 1
     for pattern in _COUNTED:
         if match := pattern.search(question):
             token = match.group(1).lower()

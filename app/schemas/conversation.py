@@ -41,8 +41,10 @@ class MessageResponse(BaseModel):
     content: str
     outcome: str | None  # answered or not_found, for the assistant's answers
     citations: list[Citation] | None  # the assistant's sources; empty for not_found
-    # answers only: question, page (whole pages), section (a summary) or
+    # answers only: question, page (whole pages), section (a summary),
     # overview (a question about the whole document, from its stored overview)
+    # or worked (the asker's own situation, worked out step by step: lines
+    # starting Rule:, Given:, Step:, Not covered: and "Worked out from ...:")
     mode: str | None
     retrieval_query: str | None  # answers only: the rewritten follow up used for retrieval, if any
     # not found answers to questions: the closest sections, best first (no AI request)

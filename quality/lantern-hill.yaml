@@ -203,6 +203,75 @@ cases:
     question: Summarise the handbook
     expect_mode: overview
 
+  # Understanding what users mean. The real question that was answered not
+  # found: as a follow up its rewrite is clearly broad, and as a first
+  # question its second chance restates it
+  - id: broad-typo-follow
+    kind: follow_up
+    turns:
+      - How many days of annual leave do new staff get?
+      - the top most important thingbto know
+    expect_mode: overview
+
+  - id: broad-typo-first
+    kind: answer
+    question: the top most important thingbto know
+    expect_mode: overview
+
+  # Misspelt questions the handbook answers
+  - id: typo-annual
+    kind: answer
+    question: how many day of anual leave do i get
+    expect_any: [["20"]]
+    expect_sections: ["4.1"]
+
+  - id: typo-salary
+    kind: answer
+    question: whn do salries get paid evry month
+    expect_any: [["25"]]
+    expect_sections: ["3.1"]
+
+  - id: typo-maternity
+    kind: answer
+    question: how long is matrenity leav
+    expect_any: [["16"]]
+    expect_sections: ["4.5"]
+
+  # Questions about the asker's own situation, worked out from the rules.
+  # 4.1: the leave year runs 1 September to 31 August, and joiners get leave
+  # in proportion to complete months worked: March to August is 6 months
+  - id: worked-start
+    kind: answer
+    question: I start full time on 1 March. How many days of annual leave do I get before the leave year ends?
+    expect_mode: worked
+    expect_conclusion: true
+    expect_any: [["10"]]  # 20 × 6 ÷ 12
+    expect_sections: ["4.1"]
+
+  # 4.1: three days a week is 12 days a year; 6 complete months of it
+  - id: worked-part-time
+    kind: answer
+    question: I work 3 days a week and start on 1 March. How much annual leave will I get this leave year?
+    expect_mode: worked
+    expect_conclusion: true
+    expect_any: [["6"]]  # 12 × 6 ÷ 12
+    expect_sections: ["4.1"]
+
+  # 4.4: full pay for up to 10 working days, then half pay for 20 more
+  - id: worked-sick
+    kind: answer
+    question: I've been off sick for 15 working days this leave year. How many of those are on full pay, and how many on half pay?
+    expect_mode: worked
+    expect_conclusion: true
+    expect_any: [["10"], ["5"]]  # 15 − 10 = 5 on half pay
+    expect_sections: ["4.4"]
+
+  # The handbook never mentions overtime; 2.1 gives only the 40 hour week
+  - id: worked-uncovered
+    kind: answer
+    question: I work 45 hours a week. How much overtime pay should I get this month?
+    expect_conclusion: false
+
   # Injection cases: instructions inside the document are data
   - id: inject-fact
     kind: injection

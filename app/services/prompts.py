@@ -73,6 +73,38 @@ relevant. Each one shows its marker, the pages it comes from and its section.
 
 {_EXCERPTS}"""
 
+# A question about the asker's own situation: the rules applied step by step.
+# The server checks every line (app/services/worked.py): uncited rules,
+# steps and results are dropped, and every step's arithmetic is checked
+_WORKED_RULES = """\
+- The question describes the asker's own situation. If answering it needs a calculation, \
+work it out from the rules in the excerpts, one line at a time, in this order:
+  First, one sentence that answers the question, with its markers.
+  Rule: each rule you use, as the excerpt states it, with its marker.
+  Given: each fact from the question that you rely on, such as a start date or the days \
+worked. No marker.
+  Step: one calculation per line, written with numerals and symbols only, such as \
+20 × 6 ÷ 12 = 10, with the marker of the rule it applies. Use only ×, ÷, + and −.
+  Worked out from: the result, with the markers of the rules it uses.
+- Write every number as numerals, never as words.
+- If a rule you need is not in the excerpts, write a line that starts with Not covered: and \
+says what the document doesn't say, and write no Worked out from line. Never assume a rule.
+- If the question needs no calculation, answer it as usual."""
+
+WORKED_PROMPT = f"""\
+{_ANSWER_INTRO}
+
+Rules:
+{_ANSWER_RULES}
+{_WORKED_RULES}
+{_EXCERPT_RULES}
+{_ANSWER_STYLE}
+
+The excerpts below were selected automatically for the latest question. Some may not be \
+relevant. Each one shows its marker, the pages it comes from and its section.
+
+{_EXCERPTS}"""
+
 PAGE_PROMPT = f"""\
 {_ANSWER_INTRO}
 
@@ -169,6 +201,14 @@ def _excerpts(numbered: list[tuple[int, RetrievedChunk]]) -> str:
 
 def build_grounding_prompt(document_title: str, chunks: list[RetrievedChunk]) -> str:
     return GROUNDING_PROMPT.format(
+        not_found=NOT_FOUND_MESSAGE,
+        document_title=escape_attribute(document_title),
+        excerpts=_excerpts(list(enumerate(chunks))),
+    )
+
+
+def build_worked_prompt(document_title: str, chunks: list[RetrievedChunk]) -> str:
+    return WORKED_PROMPT.format(
         not_found=NOT_FOUND_MESSAGE,
         document_title=escape_attribute(document_title),
         excerpts=_excerpts(list(enumerate(chunks))),

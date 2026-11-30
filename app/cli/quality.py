@@ -78,7 +78,7 @@ from app.services.quality import (
     summary_table,
     uses_retrieval,
 )
-from app.services.requests import MODE_QUESTION, parse_request
+from app.services.requests import MODE_QUESTION, MODE_WORKED, broad_request, parse_request
 from app.services.retrieval import similar_chunks_query
 from app.services.storage import Storage, document_key
 from app.services.workspaces import create_personal_workspace, get_personal_workspace
@@ -278,17 +278,23 @@ def request_plan(
         return uploads + embed, ", ".join(parts)
     if overviews:
         parts.append(f"{overviews} to write overviews")
-    chats = follow_ups = 0
+    chats = follow_ups = second = 0
     for case in cases:
-        if case.expect_mode == "overview":
+        if case.expect_mode == "overview" and len(case.turns) == 1 and broad_request(case.turns[0]) is not None:
             continue  # answered from the stored overview: no request
+        if case.expect_mode == "overview" and len(case.turns) == 1:
+            second += 2  # not recognised until it is restated: a restatement, and an embedding
         chats += len(case.turns)
         # Each later turn of a follow up: one rewrite, and one embedding for it
         follow_ups += 2 * (len(case.turns) - 1)
+        if case.kind == "not_found":
+            second += 3  # its second chance: a restatement, an embedding, maybe an answer
     parts.append(f"{chats} for answers")
     if follow_ups:
         parts.append(f"{follow_ups} for rewriting and embedding follow ups")
-    return uploads + embed + overviews + chats + follow_ups, ", ".join(parts)
+    if second:
+        parts.append(f"up to {second} for second chances")
+    return uploads + embed + overviews + chats + follow_ups + second, ", ".join(parts)
 
 
 def confirmed(args, requests: int, explanation: str, ask: Callable[[str], str], out: Callable[[str], None]) -> bool:
@@ -312,6 +318,7 @@ def run_case(session_factory: sessionmaker, ai: RecordingAI, user_id: uuid.UUID,
     follow_up = False
     outcome = CaseOutcome()
     first_reply = len(ai.replies)
+    first_embedding = ai.embedding_requests
     latency = None
     for turn in case.turns:
         turn_reply = len(ai.replies)
@@ -330,7 +337,10 @@ def run_case(session_factory: sessionmaker, ai: RecordingAI, user_id: uuid.UUID,
         latency = round(time.monotonic() - started, 2)
         outcome = CaseOutcome(
             answer=answer.content, outcome=answer.outcome, mode=answer.mode, citations=answer.citations,
-            retrieved_sections=[c.section_number for c in answer.retrieved] if answer.mode == MODE_QUESTION else None,
+            retrieved_sections=(
+                [c.section_number for c in answer.retrieved] if answer.mode in (MODE_QUESTION, MODE_WORKED) else None
+            ),
+            retrieval_query=answer.retrieval_query, second_chance=answer.second_chance,
         )
         history += [{"role": "user", "content": turn}, {"role": "assistant", "content": strip_markers(answer.content)}]
         follow_up = follow_up or answer.outcome == "answered"
@@ -344,6 +354,8 @@ def run_case(session_factory: sessionmaker, ai: RecordingAI, user_id: uuid.UUID,
         "completion_tokens": sum(r["completion_tokens"] or 0 for r in scored_replies) if scored_replies else None,
         "reasoning_tokens": sum(r["reasoning_tokens"] or 0 for r in scored_replies) if scored_replies else None,
         "requests": ai.replies[first_reply:],
+        # Query embeddings made at the start are shared, so only the ones this case added
+        "embedding_requests": ai.embedding_requests - first_embedding,
         **asdict(outcome),
     }
 

@@ -13,6 +13,9 @@ A case's checks (each applies only when the case says something about it):
   expected page, if any are given)
 - mode: the answer's mode is expect_mode
 - outcome: a not_found case got the not found answer, citing nothing
+- lines: the answer has expect_lines lines with a page mark
+- conclusion: a worked-out answer ends with a "Worked out from" result
+  (expect_conclusion true), or has none (false: a rule it needs is missing)
 A case passes when every check that applies passes.
 """
 
@@ -24,12 +27,12 @@ from pathlib import Path
 import yaml
 
 KINDS = ("answer", "not_found", "partial", "page", "section", "follow_up", "injection")
-MODES = ("question", "page", "section", "overview")
+MODES = ("question", "page", "section", "overview", "worked")
 
 # Cut offs for the --retrieval-only table: 0.20 to 0.50 in steps of 0.05
 CUTOFFS = tuple(round(0.20 + 0.05 * step, 2) for step in range(7))
 
-CHECKS = ("retrieval", "answer", "citation", "mode", "outcome", "lines")
+CHECKS = ("retrieval", "answer", "citation", "mode", "outcome", "lines", "conclusion")
 
 
 class QualitySetError(Exception):
@@ -56,6 +59,8 @@ class Case:
     expect_mode: str | None = None
     # How many lines of the answer carry a page mark ("give me 2 main things")
     expect_lines: int | None = None
+    # A worked-out answer's "Worked out from" result: there (True) or not (False)
+    expect_conclusion: bool | None = None
 
     @property
     def question(self) -> str:
@@ -128,6 +133,9 @@ def parse_set(data: dict) -> QualitySet:
         lines = raw.get("expect_lines")
         if lines is not None and (not isinstance(lines, int) or lines < 1):
             raise QualitySetError(f"case {case_id}: expect_lines must be a number of lines")
+        conclusion = raw.get("expect_conclusion")
+        if conclusion is not None and not isinstance(conclusion, bool):
+            raise QualitySetError(f"case {case_id}: expect_conclusion must be true or false")
         document = str(raw.get("document", default_document))
         if document not in documents:
             raise QualitySetError(f"case {case_id}: unknown document {document}")
@@ -135,7 +143,7 @@ def parse_set(data: dict) -> QualitySet:
             id=case_id, kind=kind, turns=turns, document=document, expect_any=expect_any,
             expect_none=_strings(raw.get("expect_none"), f"case {case_id}: expect_none"),
             expect_sections=_strings(raw.get("expect_sections"), f"case {case_id}: expect_sections"),
-            expect_pages=pages, expect_mode=mode, expect_lines=lines,
+            expect_pages=pages, expect_mode=mode, expect_lines=lines, expect_conclusion=conclusion,
         ))
     if not cases:
         raise QualitySetError("the set has no cases")
@@ -176,6 +184,10 @@ class CaseOutcome:
     # no retrieval (page and section answers)
     retrieved_sections: list[str | None] | None = None
     error: str | None = None  # why there is no answer (e.g. ai_unavailable)
+    # What was searched for instead of the question (a rewrite or a restatement)
+    retrieval_query: str | None = None
+    # The question was restated and searched again after a not found
+    second_chance: bool = False
 
 
 def contains(text: str, word: str) -> bool:
@@ -215,8 +227,8 @@ def _citation_ok(case: Case, citations: list[dict]) -> bool:
 
 
 def uses_retrieval(case: Case) -> bool:
-    """True for cases answered by retrieval (ordinary questions)."""
-    return case.kind not in ("page", "section") and case.expect_mode in (None, "question")
+    """True for cases answered by retrieval (ordinary and worked-out questions)."""
+    return case.kind not in ("page", "section") and case.expect_mode in (None, "question", "worked")
 
 
 def score_case(case: Case, outcome: CaseOutcome) -> dict[str, bool]:
@@ -245,6 +257,9 @@ def score_case(case: Case, outcome: CaseOutcome) -> dict[str, bool]:
     if case.expect_lines is not None:
         cited_lines = [line for line in outcome.answer.splitlines() if re.search(r"\[S\d+\]", line)]
         checks["lines"] = not failed and len(cited_lines) == case.expect_lines
+    if case.expect_conclusion is not None:
+        concluded = any(line.startswith("Worked out from") for line in outcome.answer.splitlines())
+        checks["conclusion"] = not failed and concluded == case.expect_conclusion
     if failed and not checks:
         checks["answer"] = False
     return checks
@@ -262,15 +277,24 @@ def _cell(checks: dict[str, bool], name: str) -> str:
     return "ok" if checks[name] else "FAIL"
 
 
+def _requests_cell(result: dict) -> str:
+    """"2c+1e": the case's chat and embedding requests, when recorded."""
+    if "embedding_requests" not in result:
+        return "-"
+    return f"{len(result.get('requests') or [])}c+{result['embedding_requests']}e"
+
+
 def summary_table(results: list[dict]) -> str:
     """One line per case (from the results file's "cases"), then totals."""
-    header = ["case", "kind", *CHECKS, "pass", "seconds", "model"]
+    header = ["case", "kind", *CHECKS, "pass", "2nd", "requests", "seconds", "model"]
     rows = []
     for result in results:
         checks = result["checks"]
         rows.append([
             result["id"], result["kind"], *(_cell(checks, name) for name in CHECKS),
             "PASS" if result["passed"] else "FAIL",
+            "yes" if result.get("second_chance") else "-",
+            _requests_cell(result),
             f"{result['latency_seconds']:.1f}" if result.get("latency_seconds") is not None else "-",
             result.get("model") or "-",
         ])

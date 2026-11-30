@@ -1,5 +1,8 @@
-"""Answering in each mode: whole pages, a section summary, or an ordinary
-question (retrieval). Each returns an Answer; the route saves it.
+"""Answering in each mode: whole pages, a section summary, the stored
+overview, an ordinary question (retrieval), or a worked-out answer to a
+question about the asker's own situation. Each returns an Answer; the route
+saves it. A question that would be not found gets one second chance: it is
+restated, routed and searched again.
 
 Every database read here goes through the membership query, and the read
 transaction is ended before any AI request.
@@ -16,7 +19,7 @@ from app.core.config import settings
 from app.models import Document, DocumentChunk, DocumentOverview, DocumentPage, DocumentSection, WorkspaceMember
 from app.models.conversation import OUTCOME_ANSWERED, OUTCOME_NOT_FOUND
 from app.models.overview import OVERVIEW_READY
-from app.services.ai import FAKE_EMBEDDING_ID, AIClient, AIServiceError, ChatMessage, answer_deadline
+from app.services.ai import FAKE_EMBEDDING_ID, AIClient, AIServiceError, ChatMessage, answer_deadline, time_left
 from app.services.citations import cite, trim_at_last_marker, trim_to_cited_lines
 from app.services.prompts import (
     NOT_FOUND_MESSAGE,
@@ -24,19 +27,22 @@ from app.services.prompts import (
     build_grounding_prompt,
     build_page_prompt,
     build_summary_prompt,
+    build_worked_prompt,
 )
-from app.services.followups import needs_rewrite, rewrite_follow_up
+from app.services.followups import needs_rewrite, restate_question, rewrite_follow_up, same_question
 from app.services.leak_check import PROMPT_LEAK_MESSAGE, repeats_prompt
 from app.services.requests import (
     MODE_OVERVIEW,
     MODE_PAGE,
     MODE_QUESTION,
     MODE_SECTION,
+    MODE_WORKED,
     ParsedRequest,
     SectionInfo,
     parse_request,
 )
 from app.services.processing import MIN_CHARS_PER_PAGE, is_stale
+from app.services.worked import check_worked_out, situation_question
 from app.services.retrieval import RetrievedChunk, above_cutoff, scored_chunks
 from app.services.sections import KIND_BODY
 
@@ -68,6 +74,12 @@ class Answer:
     # Not found answers to ordinary questions: the closest sections
     # [{"number", "title", "page"}], from the retrieval scores
     closest_sections: list[dict] | None = None
+    # Answered from the stored overview with no AI request at all: not
+    # counted toward the daily limit. An overview reached through a rewrite
+    # or a second chance used AI requests, so it counts
+    free: bool = False
+    # Restated and searched again after a first try came back not found
+    second_chance: bool = False
 
 
 def cited_or_not_found(reply: str, excerpts: list[RetrievedChunk], mode: str) -> Answer:
@@ -419,10 +431,12 @@ def closest_sections(chunks: list[RetrievedChunk], floor: float, limit: int = 3)
 
 def answer_question(
     db: Session, ai: AIClient, user_id: uuid.UUID, document: Document, history: list[ChatMessage],
-    question: str, retrieval_text: str,
+    question: str, retrieval_text: str, *, worked: bool = False,
 ) -> Answer:
-    """Retrieval with retrieval_text (the question, or its rewrite); the answer
-    prompt always gets the user's own question."""
+    """Retrieval with retrieval_text (the question, its rewrite or its
+    restatement); the answer prompt gets question, the user's own words.
+    worked: the question describes the asker's situation, so the answer may
+    apply the rules step by step (see app/services/worked.py)."""
     [vector] = ai.embed_batch([retrieval_text], "query")
     scored = scored_chunks(db, user_id, document.id, vector, top_k=settings.retrieval_top_k)
     chunks = above_cutoff(scored, settings.retrieval_min_similarity, document.id)
@@ -433,16 +447,30 @@ def answer_question(
             NOT_FOUND_MESSAGE, OUTCOME_NOT_FOUND, MODE_QUESTION,
             closest_sections=closest_sections(scored, settings.closest_section_floor),
         )
+    prompt = (build_worked_prompt if worked else build_grounding_prompt)(document.title, chunks)
+    max_tokens = settings.ai_max_tokens_worked if worked else settings.ai_max_tokens_question
     reply = complete_reply(
-        ai, build_grounding_prompt(document.title, chunks), [*history, {"role": "user", "content": question}],
-        settings.ai_max_tokens_question, len(chunks), "Question",
+        ai, prompt, [*history, {"role": "user", "content": question}], max_tokens, len(chunks),
+        "Worked-out" if worked else "Question",
     )
-    answer = cited_or_not_found(reply, chunks, MODE_QUESTION)
+    answer = _worked_or_cited(reply, chunks) if worked else cited_or_not_found(reply, chunks, MODE_QUESTION)
     answer.retrieved = chunks
     if answer.outcome == OUTCOME_NOT_FOUND:
         # The model found nothing in them: these were still the closest sections
         answer.closest_sections = closest_sections(chunks, settings.closest_section_floor)
     return answer
+
+
+def _worked_or_cited(reply: str, chunks: list[RetrievedChunk]) -> Answer:
+    """A worked-out reply after its checks: mode worked if it used the
+    worked-out lines, question if it answered as usual."""
+    cited = cite(reply, chunks)
+    checked = check_worked_out(cited.text, cited.citations)
+    used = {citation["marker"] for citation in cited.citations if f"[{citation['marker']}]" in checked.text}
+    citations = [citation for citation in cited.citations if citation["marker"] in used]
+    if not citations:
+        return Answer(NOT_FOUND_MESSAGE, OUTCOME_NOT_FOUND, MODE_QUESTION)
+    return Answer(checked.text, OUTCOME_ANSWERED, MODE_WORKED if checked.worked else MODE_QUESTION, citations)
 
 
 # --- Any question ---------------------------------------------------------------------------------
@@ -482,37 +510,107 @@ def _answer_message(
 ) -> Answer:
     sections = section_infos(db, user_id, document.id)
     db.commit()  # no transaction stays open while the AI works
+    page_count = document.page_count or 0
 
     # What the question asks for: no AI request
-    request = parse_request(question, document.page_count or 0, sections, document.title)
+    request = parse_request(question, page_count, sections, document.title)
     if request.mode == MODE_OVERVIEW:
-        # From the stored overview, with no AI request. Until it is written
-        # (or if it is unavailable), the question is answered by retrieval
+        # From the stored overview, with no AI request: free. Until it is
+        # written (or if it is unavailable), the question is answered by retrieval
         answer = answer_overview(db, document, request)
         if answer is not None:
+            answer.free = True
             return answer
         request = ParsedRequest(mode=MODE_QUESTION)
 
     # A follow up ("and for part time staff?") is rewritten into a standalone
-    # question, for retrieval only. Any failure keeps the original; never a 503.
+    # question, for routing and retrieval. Any failure keeps the original; never a 503.
     retrieval_query = None
     if request.mode == MODE_QUESTION and settings.rewrite_follow_ups and needs_rewrite(question, follow_up):
         rewritten = rewrite_follow_up(ai, history, question)
         if rewritten and rewritten != question:
-            retrieval_query = rewritten
-            # "and section 5?" after a summary: the rewrite may name a page or section
-            reparsed = parse_request(rewritten, document.page_count or 0, sections)
-            if reparsed.mode != MODE_QUESTION:
-                request = reparsed
+            if repeats_prompt(rewritten):
+                logger.warning("Follow up rewrite for document %s discarded: it repeated a prompt", document.id)
+            else:
+                retrieval_query = rewritten
+                # Routed again: the rewrite may name a page or section, or ask about the whole document
+                request = parse_request(rewritten, page_count, sections, document.title)
 
-    if request.mode == MODE_PAGE:
-        answer = answer_pages(db, ai, user_id, document, request, history, question)
-    elif request.mode == MODE_SECTION:
-        answer = answer_section(db, ai, user_id, document, request, sections, history, question)
-    else:
-        # Embed, retrieve from this document only, answer with citations.
-        # Retrieval uses the rewrite if there is one; the answer prompt gets
-        # the user's own question.
-        answer = answer_question(db, ai, user_id, document, history, question, retrieval_query or question)
+    worked = situation_question(question)
+    answer = _answer_request(
+        db, ai, user_id, document, history, sections, request, question, retrieval_query or question, worked
+    )
     answer.retrieval_query = retrieval_query  # kept on the answer, for seeing why it was found or missed
+
+    if _wants_second_chance(answer):
+        second = _second_chance(
+            db, ai, user_id, document, history, sections, question, retrieval_query or question, worked, answer
+        )
+        if second is not None:
+            return second
+    return answer
+
+
+def _answer_request(
+    db: Session, ai: AIClient, user_id: uuid.UUID, document: Document, history: list[ChatMessage],
+    sections: list[SectionInfo], request: ParsedRequest, question: str, retrieval_text: str, worked: bool,
+) -> Answer:
+    """The answer in the request's mode. question is what the answer prompt
+    gets; retrieval_text is what is searched for."""
+    if request.mode == MODE_OVERVIEW:
+        # Reached through a rewrite or a restatement: AI requests were used, so not free
+        answer = answer_overview(db, document, request)
+        if answer is not None:
+            return answer
+        request = ParsedRequest(mode=MODE_QUESTION)
+    if request.mode == MODE_PAGE:
+        return answer_pages(db, ai, user_id, document, request, history, question)
+    if request.mode == MODE_SECTION:
+        return answer_section(db, ai, user_id, document, request, sections, history, question)
+    # Embed, retrieve from this document only, answer with citations
+    return answer_question(db, ai, user_id, document, history, question, retrieval_text, worked=worked)
+
+
+def _wants_second_chance(answer: Answer) -> bool:
+    """A question that came back not found, with time left for one more try."""
+    if not settings.second_chance or answer.outcome != OUTCOME_NOT_FOUND:
+        return False
+    if answer.mode not in (MODE_QUESTION, MODE_WORKED) or answer.content != NOT_FOUND_MESSAGE:
+        return False
+    left = time_left()
+    if left is not None and left < settings.second_chance_min_seconds:
+        logger.info("No second chance: %.0f seconds of the answer's time left", left)
+        return False
+    return True
+
+
+def _second_chance(
+    db: Session, ai: AIClient, user_id: uuid.UUID, document: Document, history: list[ChatMessage],
+    sections: list[SectionInfo], question: str, searched: str, worked: bool, first: Answer,
+) -> Answer | None:
+    """One more try: the searched text restated (spelling corrected, asked
+    plainly), routed and searched again. None keeps the first answer: the
+    restatement failed, changed nothing, repeated a prompt, or the AI
+    failed during the second try (never a 503 because of a second chance).
+    The answer prompt gets the user's question with the restatement after it."""
+    restated = restate_question(ai, searched)
+    if restated is None or same_question(restated, searched) or same_question(restated, question):
+        return None
+    if repeats_prompt(restated):
+        logger.warning("Restated question for document %s discarded: it repeated a prompt", document.id)
+        return None
+    request = parse_request(restated, document.page_count or 0, sections, document.title)
+    try:
+        answer = _answer_request(
+            db, ai, user_id, document, history, sections, request,
+            f"{question}\n\nIn other words: {restated}", restated, worked,
+        )
+    except AIServiceError:
+        db.rollback()
+        logger.info("Second chance for document %s stopped: the AI didn't answer in time", document.id)
+        return None
+    answer.retrieval_query = restated
+    answer.second_chance = True
+    if answer.outcome == OUTCOME_NOT_FOUND and not answer.closest_sections:
+        answer.closest_sections = first.closest_sections
     return answer

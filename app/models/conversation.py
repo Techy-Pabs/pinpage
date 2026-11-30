@@ -57,7 +57,7 @@ class Message(Base):
         ),
         CheckConstraint(
             "(role = 'user' AND mode IS NULL AND retrieval_query IS NULL) OR "
-            "(role = 'assistant' AND mode IS NOT NULL AND mode IN ('question', 'page', 'section', 'overview'))",
+            "(role = 'assistant' AND mode IS NOT NULL AND mode IN ('question', 'page', 'section', 'overview', 'worked'))",
             name="mode_matches_role",
         ),
         Index("ix_messages_conversation_id_created_at", "conversation_id", "created_at"),

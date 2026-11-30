@@ -112,6 +112,8 @@ class Settings(BaseSettings):
     # at least 2.5 times the largest reply measured and at least 1000.
     ai_max_tokens: int = Field(default=1000, gt=0)
     ai_max_tokens_question: int = Field(default=2000, gt=0)
+    # A question about the asker's own situation, answered step by step
+    ai_max_tokens_worked: int = Field(default=3000, gt=0)
     ai_max_tokens_page: int = Field(default=2500, gt=0)
     # Each summary part and the request combining them
     ai_max_tokens_summary: int = Field(default=3000, gt=0)
@@ -155,6 +157,12 @@ class Settings(BaseSettings):
     # Rewrite short follow up questions ("and for part time staff?") into
     # standalone ones before retrieval; one extra request when it applies
     rewrite_follow_ups: bool = True
+    # A question that would be not found is restated once (spelling
+    # corrected, asked plainly) and searched again: one extra chat request,
+    # plus the second search. Only with at least this many seconds of the
+    # answer's time limit left; otherwise it is not found
+    second_chance: bool = True
+    second_chance_min_seconds: float = Field(default=30, ge=0, le=600)
 
     # LangSmith (which comes with LangChain's text splitter) sends traces,
     # including document text, to LangChain's servers if any of these is

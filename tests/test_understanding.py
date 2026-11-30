@@ -1,0 +1,438 @@
+"""Understanding what users mean: routing on a follow up's rewrite, one
+second chance for a question that would be not found, and worked-out
+answers to questions about the asker's own situation. FakeAI and
+FakeStorage only; nothing here contacts OpenRouter or R2."""
+
+import pytest
+from sqlalchemy import func, select
+
+from app.core.config import settings
+from app.models import QuestionUsage
+from app.services.ai import AIServiceError, ChatReply
+from app.services.followups import RESTATE_PROMPT, REWRITE_PROMPT, same_question
+from app.services.prompts import NOT_FOUND_MESSAGE
+from app.services.requests import MODE_OVERVIEW, MODE_QUESTION, MODE_WORKED, parse_request
+from app.services.worked import FIXED_LINE, check_worked_out, situation_question, step_checks
+from tests.test_overview import REPLY, ROUTING_SECTIONS, alice, ask, handbook, overviews_on  # noqa: F401
+
+TITLE = "Lantern Hill College Staff Handbook"
+RESTATED = "How many days of annual leave do staff get?"
+TYPO = "how many day of anual leave do i get"
+
+
+@pytest.fixture
+def second_chance_on(monkeypatch):
+    monkeypatch.setattr(settings, "second_chance", True)
+
+
+def ask_in(client, headers, conversation_id, question):
+    return client.post(f"/conversations/{conversation_id}/messages", headers=headers, json={"content": question})
+
+
+def new_conversation(client, headers, document_id):
+    return client.post(f"/documents/{document_id}/conversations", headers=headers).json()["id"]
+
+
+def counted(db) -> int:
+    db.expire_all()
+    return db.scalar(select(func.coalesce(func.sum(QuestionUsage.count), 0)))
+
+
+def rule_of(prompt: str) -> str:
+    """One of a prompt's rules, on one line, without its dash."""
+    return next(line for line in prompt.split("\n") if line.startswith("- Keep"))[2:]
+
+
+def far_from_everything(fake_ai, text):
+    """This text's vector points away from every excerpt: nothing passes the cut off."""
+    fake_ai.vectors[text] = [-1.0] * fake_ai.dimensions
+
+
+# --- Routing --------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize(("question", "mode", "count"), [
+    # The real rewrite that was answered as a question before
+    ("What is the single most important thing to know from the employee handbook summary?", MODE_OVERVIEW, 1),
+    ("What is the single most important thing to know?", MODE_OVERVIEW, 1),
+    ("What's the one most important thing to know?", MODE_OVERVIEW, 1),
+    ("What is the most important thing to know?", MODE_OVERVIEW, None),  # all points, not one
+    ("What are the most important things to know?", MODE_OVERVIEW, None),
+    ("What is the single most important rule about sick leave?", MODE_QUESTION, None),
+    ("the top most important thingbto know", MODE_QUESTION, None),  # left to the second chance
+])
+def test_single_or_one_asks_for_one_point(question, mode, count):
+    request = parse_request(question, 20, ROUTING_SECTIONS, TITLE)
+
+    assert (request.mode, request.count) == (mode, count)
+    if mode == MODE_OVERVIEW and count == 1:
+        assert request.with_sections is False
+
+
+def test_a_follow_up_whose_rewrite_is_broad_is_answered_from_the_overview(db, client, alice, handbook, fake_ai, overviews_on):
+    fake_ai.replies = [REPLY]
+    document_id = handbook()
+    conversation = new_conversation(client, alice, document_id)
+    fake_ai.reply = "Staff get 20 days [S1]."
+    assert ask_in(client, alice, conversation, "How many days of annual leave do new staff get?").status_code == 201
+    rewrite = "What is the single most important thing to know from the employee handbook summary?"
+    fake_ai.replies = [rewrite]
+    fake_ai.reply_calls.clear()
+    fake_ai.embed_calls.clear()
+
+    body = ask_in(client, alice, conversation, "the top most important thingbto know").json()
+
+    assert body["mode"] == MODE_OVERVIEW and body["outcome"] == "answered"
+    assert body["content"] == "Staff get 20 days of annual leave. [S1]"  # one point: "single"
+    assert body["retrieval_query"] == rewrite
+    assert len(fake_ai.reply_calls) == 1  # the rewrite only: no answer request
+    assert fake_ai.embed_calls == []
+    assert counted(db) == 2  # the rewrite was an AI request, so it counts
+
+
+def test_a_rewrite_that_names_a_section_is_still_answered_as_that_section(db, client, alice, handbook, fake_ai, monkeypatch):
+    monkeypatch.setattr(settings, "retrieval_min_similarity", -1.0)  # the first question is answered
+    document_id = handbook()
+    conversation = new_conversation(client, alice, document_id)
+    fake_ai.reply = "Staff get 20 days [S1]."
+    ask_in(client, alice, conversation, "How much leave?")
+    fake_ai.replies = ["Summarise section 2", "Salaries are paid monthly. [S1]"]
+
+    body = ask_in(client, alice, conversation, "and that one?").json()
+
+    assert body["mode"] == "section"
+
+
+def test_a_rewrite_that_repeats_a_prompt_is_discarded(db, client, alice, handbook, fake_ai, monkeypatch):
+    monkeypatch.setattr(settings, "retrieval_min_similarity", -1.0)
+    document_id = handbook()
+    conversation = new_conversation(client, alice, document_id)
+    fake_ai.reply = "Staff get 20 days [S1]."
+    ask_in(client, alice, conversation, "How much leave?")
+    leaked = rule_of(REWRITE_PROMPT)
+    fake_ai.replies = [leaked]
+    fake_ai.embed_calls.clear()
+
+    body = ask_in(client, alice, conversation, "and for part time staff?").json()
+
+    assert body["retrieval_query"] is None
+    assert fake_ai.embed_calls[0]["texts"] == ["and for part time staff?"]
+
+
+# --- The second chance ------------------------------------------------------------------------------
+
+def test_nothing_found_is_restated_and_found_on_the_second_search(db, client, alice, handbook, fake_ai, second_chance_on, monkeypatch):
+    monkeypatch.setattr(settings, "retrieval_min_similarity", 0.0)
+    document_id = handbook()
+    far_from_everything(fake_ai, TYPO)
+    fake_ai.replies = [RESTATED, "Staff get 20 days [S1]."]
+    fake_ai.reply_calls.clear()
+    fake_ai.embed_calls.clear()
+
+    body = ask(client, alice, document_id, TYPO).json()
+
+    assert body["outcome"] == "answered" and body["content"] == "Staff get 20 days [S1]."
+    assert body["retrieval_query"] == RESTATED  # shown as "Searched for"
+    assert [call["texts"] for call in fake_ai.embed_calls] == [[TYPO], [RESTATED]]
+    restate, answer = fake_ai.reply_calls
+    assert restate["system_prompt"] == RESTATE_PROMPT
+    assert restate["history"] == [{"role": "user", "content": f"<question>\n{TYPO}\n</question>"}]
+    assert answer["history"][-1]["content"] == f"{TYPO}\n\nIn other words: {RESTATED}"
+    assert counted(db) == 1  # one question, however many requests
+
+
+def test_a_not_found_from_the_model_gets_a_second_chance(db, client, alice, handbook, fake_ai, second_chance_on, monkeypatch):
+    monkeypatch.setattr(settings, "retrieval_min_similarity", -1.0)
+    document_id = handbook()
+    fake_ai.replies = [NOT_FOUND_MESSAGE, RESTATED, "Staff get 20 days [S1]."]
+    fake_ai.reply_calls.clear()
+
+    body = ask(client, alice, document_id, TYPO).json()
+
+    assert body["outcome"] == "answered" and body["retrieval_query"] == RESTATED
+    assert len(fake_ai.reply_calls) == 3
+    assert counted(db) == 1
+
+
+def test_a_second_miss_is_not_found_with_one_restatement_only(db, client, alice, handbook, fake_ai, second_chance_on, monkeypatch):
+    monkeypatch.setattr(settings, "retrieval_min_similarity", 0.999)  # nothing ever passes
+    monkeypatch.setattr(settings, "closest_section_floor", -1.0)
+    document_id = handbook()
+    fake_ai.replies = ["Is there a staff gym?"]
+    fake_ai.reply_calls.clear()
+    fake_ai.embed_calls.clear()
+
+    body = ask(client, alice, document_id, "is ther a gim").json()
+
+    assert body["outcome"] == "not_found" and body["content"] == NOT_FOUND_MESSAGE
+    assert body["retrieval_query"] == "Is there a staff gym?"
+    assert body["closest_sections"]  # still says where to look
+    assert len(fake_ai.reply_calls) == 1 and len(fake_ai.embed_calls) == 2  # never a third try
+
+
+def test_an_answered_question_gets_no_second_chance(db, client, alice, handbook, fake_ai, second_chance_on, monkeypatch):
+    monkeypatch.setattr(settings, "retrieval_min_similarity", -1.0)
+    document_id = handbook()
+    fake_ai.reply = "Staff get 20 days [S1]."
+    fake_ai.reply_calls.clear()
+
+    body = ask(client, alice, document_id, "How much leave?").json()
+
+    assert body["retrieval_query"] is None and len(fake_ai.reply_calls) == 1
+
+
+@pytest.mark.parametrize("restate_reply", [
+    TYPO.upper() + "?",  # the same question: nothing to search again
+    "One line\nand another",  # fails the sanity check
+    AIServiceError("simulated outage"),
+    "RESTATE_RULE",  # repeats the restate prompt's own rules
+])
+def test_a_restatement_that_fails_or_changes_nothing_ends_not_found(
+    db, client, alice, handbook, fake_ai, second_chance_on, monkeypatch, restate_reply,
+):
+    monkeypatch.setattr(settings, "retrieval_min_similarity", 0.999)
+    document_id = handbook()
+    fake_ai.replies = [rule_of(RESTATE_PROMPT) if restate_reply == "RESTATE_RULE" else restate_reply]
+    fake_ai.embed_calls.clear()
+
+    response = ask(client, alice, document_id, TYPO)
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["outcome"] == "not_found" and body["retrieval_query"] is None
+    assert len(fake_ai.embed_calls) == 1  # searched once
+
+
+def test_no_second_chance_without_enough_time_left(db, client, alice, handbook, fake_ai, second_chance_on, monkeypatch):
+    monkeypatch.setattr(settings, "retrieval_min_similarity", 0.999)
+    monkeypatch.setattr(settings, "second_chance_min_seconds", settings.answer_time_limit_seconds + 1)
+    document_id = handbook()
+    fake_ai.reply_calls.clear()
+
+    body = ask(client, alice, document_id, TYPO).json()
+
+    assert body["outcome"] == "not_found"
+    assert fake_ai.reply_calls == []  # not even the restatement
+
+
+def test_an_ai_failure_during_the_second_try_keeps_the_first_not_found(db, client, alice, handbook, fake_ai, second_chance_on, monkeypatch):
+    monkeypatch.setattr(settings, "retrieval_min_similarity", 0.0)
+    document_id = handbook()
+    far_from_everything(fake_ai, TYPO)
+    fake_ai.replies = [RESTATED, AIServiceError("simulated outage")]
+
+    response = ask(client, alice, document_id, TYPO)
+
+    assert response.status_code == 201  # never a 503 because of a second chance
+    body = response.json()
+    assert body["outcome"] == "not_found" and body["retrieval_query"] is None
+    assert counted(db) == 1
+
+
+def test_a_restatement_that_is_broad_is_answered_from_the_overview_and_counted(
+    db, client, alice, handbook, fake_ai, overviews_on, second_chance_on,
+):
+    fake_ai.replies = [REPLY]
+    document_id = handbook()
+    fake_ai.replies = [NOT_FOUND_MESSAGE, "What are the most important things to know?"]
+    fake_ai.reply_calls.clear()
+
+    body = ask(client, alice, document_id, "the top most important thingbto know").json()
+
+    assert body["mode"] == MODE_OVERVIEW and body["outcome"] == "answered"
+    assert body["retrieval_query"] == "What are the most important things to know?"
+    assert len(fake_ai.reply_calls) == 2  # the first answer and the restatement; the overview is free
+    assert counted(db) == 1  # it used AI requests, so it counts as the one question
+
+
+def test_a_free_broad_answer_is_still_not_counted(db, client, alice, handbook, fake_ai, overviews_on, second_chance_on):
+    fake_ai.replies = [REPLY]
+    document_id = handbook()
+
+    assert ask(client, alice, document_id, "What are the most important things to know?").json()["mode"] == MODE_OVERVIEW
+    assert counted(db) == 0
+
+
+def test_same_question_ignores_case_spacing_and_closing_punctuation():
+    assert same_question("How much  leave?", "how much leave")
+    assert not same_question("How much leave?", "How much sick leave?")
+
+
+# --- Worked-out answers -----------------------------------------------------------------------------
+
+@pytest.mark.parametrize(("question", "expected"), [
+    ("I start full time on 1 March. How many days of annual leave do I get?", True),
+    ("I work 3 days a week. How much leave do I get?", True),
+    ("I've been off sick for 15 working days. How many are on full pay?", True),
+    ("I work part-time, how much meal allowance do I get?", True),
+    ("How many days of annual leave do staff get?", False),  # no situation
+    ("What does page 3 say?", False),  # a number, but nobody's situation
+    ("How much leave do I get?", False),  # first person, but no number or date
+])
+def test_situation_questions_are_recognised_by_rules(question, expected):
+    assert situation_question(question) is expected
+
+
+@pytest.mark.parametrize(("step", "ok"), [
+    ("20 × 6 ÷ 12 = 10", True),
+    ("20 days × 6 ÷ 12 = 10 days", True),
+    ("Leave for 6 months: 12 × 6 ÷ 12 = 6", True),
+    ("15 − 10 = 5 working days on half pay", True),
+    ("40,000 × 3 ÷ 5 = 24,000", True),
+    ("20 × 5 ÷ 12 = 8.33", True),  # rounded to its own decimals
+    ("20 × 5 ÷ 12 = 8", False),  # a whole number must be exact
+    ("20 × 6 ÷ 12 = 12", False),
+    ("20 x 6 / 12 = 10", True),
+    ("2 + 3 × 4 = 14", True),  # × before +
+    ("2 + 3 × 4 = 20", False),
+    ("From 1 March to 31 August is 6 complete months", False),  # numbers but no calculation
+    ("Count the complete months worked", True),  # no numbers: nothing to check
+    ("20 ÷ 0 = 0", False),
+])
+def test_each_steps_arithmetic_is_checked_exactly(step, ok):
+    assert step_checks(step) is ok
+
+
+def cites(*sections):
+    return [
+        {"marker": f"S{i}", "page_start": 10, "page_end": 10, "section_number": number, "section_title": title, "snippet": "…"}
+        for i, (number, title) in enumerate(sections, start=1)
+    ]
+
+
+WORKED = "\n".join([
+    "You'll get 10 days of annual leave this leave year. [S1]",
+    "Rule: Staff who join part way through the leave year receive leave in proportion to complete months worked. [S1]",
+    "Rule: Full time staff get 20 working days a year. [S1]",
+    "Given: You start on 1 March, so you work March to August: 6 complete months.",
+    "Step: 20 × 6 ÷ 12 = 10 [S1]",
+    "Worked out from: 10 days of annual leave. [S1]",
+])
+
+
+def test_a_checked_answer_ends_with_a_labelled_result():
+    checked = check_worked_out(WORKED, cites(("4.1", "Annual leave")))
+
+    assert checked.worked and checked.concluded
+    lines = checked.text.split("\n")
+    assert lines[-1] == "Worked out from 4.1 Annual leave: 10 days of annual leave. [S1]"
+    assert lines[4] == "Step: 20 × 6 ÷ 12 = 10 [S1]"
+
+
+def test_a_wrong_step_drops_the_step_and_the_result_for_the_fixed_line():
+    checked = check_worked_out(WORKED.replace("= 10 [S1]", "= 12 [S1]"), cites(("4.1", "Annual leave")))
+
+    assert checked.worked and not checked.concluded
+    assert "Step:" not in checked.text
+    assert checked.text.split("\n")[-1] == FIXED_LINE
+    assert "Worked out from" not in checked.text
+
+
+@pytest.mark.parametrize("change", [
+    ("Step: 20 × 6 ÷ 12 = 10 [S1]", "Step: 20 × 6 ÷ 12 = 10"),  # an uncited step
+    ("Step: 20 × 6 ÷ 12 = 10 [S1]", "Step: 6 complete months from March [S1]"),  # numbers, no calculation
+])
+def test_an_unchecked_step_means_no_result(change):
+    checked = check_worked_out(WORKED.replace(*change), cites(("4.1", "Annual leave")))
+
+    assert not checked.concluded and checked.text.split("\n")[-1] == FIXED_LINE
+
+
+def test_uncited_rules_and_results_are_dropped():
+    text = WORKED.replace("Rule: Full time staff get 20 working days a year. [S1]", "Rule: An uncited rule.")
+    text = text.replace("Worked out from: 10 days of annual leave. [S1]", "Worked out from: 10 days of annual leave.")
+
+    checked = check_worked_out(text, cites(("4.1", "Annual leave")))
+
+    assert "An uncited rule" not in checked.text
+    assert not checked.concluded and checked.text.split("\n")[-1] == FIXED_LINE
+
+
+def test_a_result_with_a_number_no_step_supports_is_not_shown():
+    checked = check_worked_out(WORKED.replace("Worked out from: 10 days", "Worked out from: 11 days"), cites(("4.1", "Annual leave")))
+
+    assert not checked.concluded and checked.text.split("\n")[-1] == FIXED_LINE
+
+
+def test_not_covered_is_kept_and_ends_without_a_result_or_the_fixed_line():
+    text = "\n".join([
+        "The handbook doesn't say how overtime is paid. [S1]",
+        "Rule: Full time staff work 40 hours a week. [S1]",
+        "Given: You work 45 hours a week.",
+        "Not covered: The handbook doesn't mention overtime or how it is paid.",
+        "Worked out from: 5 hours of overtime. [S1]",
+    ])
+
+    checked = check_worked_out(text, cites(("2.1", "Standard working hours")))
+
+    assert checked.worked and not checked.concluded
+    assert "Not covered: The handbook doesn't mention overtime or how it is paid." in checked.text
+    assert FIXED_LINE not in checked.text and "Worked out from" not in checked.text
+
+
+def test_the_label_names_each_section_the_rules_and_steps_cite():
+    text = WORKED.replace("Rule: Full time staff get 20 working days a year. [S1]", "Rule: Full time staff get 20 working days a year. [S2]")
+
+    checked = check_worked_out(text, cites(("4.1", "Annual leave"), ("2.1", "Standard working hours")))
+
+    assert checked.text.split("\n")[-1].startswith("Worked out from 4.1 Annual leave, 2.1 Standard working hours: ")
+
+
+def test_a_plain_answer_is_not_worked():
+    checked = check_worked_out("Staff get 20 days. [S1]", cites(("4.1", "Annual leave")))
+
+    assert not checked.worked and checked.text == "Staff get 20 days. [S1]"
+
+
+def test_a_situation_question_is_answered_with_the_worked_prompt(db, client, alice, handbook, fake_ai, monkeypatch):
+    monkeypatch.setattr(settings, "retrieval_min_similarity", -1.0)
+    document_id = handbook()
+    fake_ai.reply = WORKED
+    fake_ai.reply_calls.clear()
+
+    body = ask(client, alice, document_id, "I start full time on 1 March. How many days of annual leave do I get?").json()
+
+    assert body["mode"] == MODE_WORKED and body["outcome"] == "answered"
+    assert body["content"].split("\n")[-1].startswith("Worked out from 1 Leave: 10 days")
+    [call] = fake_ai.reply_calls
+    assert call["max_tokens"] == settings.ai_max_tokens_worked == 3000
+    assert "Worked out from:" in call["system_prompt"] and "20 × 6 ÷ 12 = 10" in call["system_prompt"]
+    # Every citation left is used in the text
+    assert {c["marker"] for c in body["citations"]} == {"S1"}
+    conversation = client.get(f"/documents/{document_id}/conversations", headers=alice).json()[0]["id"]
+    assert client.get(f"/conversations/{conversation}", headers=alice).json()["messages"][-1]["mode"] == MODE_WORKED
+
+
+def test_a_situation_question_answered_plainly_is_a_question_answer(db, client, alice, handbook, fake_ai, monkeypatch):
+    monkeypatch.setattr(settings, "retrieval_min_similarity", -1.0)
+    document_id = handbook()
+    fake_ai.reply = "Part time staff get leave in proportion to their hours. [S1]"
+
+    body = ask(client, alice, document_id, "I work 3 days a week. Does leave depend on my hours?").json()
+
+    assert body["mode"] == MODE_QUESTION
+
+
+def test_a_worked_reply_cut_off_keeps_what_it_cited(db, client, alice, handbook, fake_ai, monkeypatch):
+    monkeypatch.setattr(settings, "retrieval_min_similarity", -1.0)
+    document_id = handbook()
+    fake_ai.replies = [ChatReply(WORKED.rsplit("\n", 1)[0] + "\nWorked out fr", "length")]
+
+    body = ask(client, alice, document_id, "I start full time on 1 March. How many days of annual leave do I get?").json()
+
+    assert body["outcome"] == "answered"
+    assert "Worked out from" not in body["content"]
+    assert body["content"].split("\n")[-1] == FIXED_LINE  # steps, but no result survived
+
+
+def test_an_ordinary_question_still_uses_the_grounding_prompt(db, client, alice, handbook, fake_ai, monkeypatch):
+    monkeypatch.setattr(settings, "retrieval_min_similarity", -1.0)
+    document_id = handbook()
+    fake_ai.reply = "Staff get 20 days [S1]."
+    fake_ai.reply_calls.clear()
+
+    ask(client, alice, document_id, "How many days of annual leave do staff get?")
+
+    [call] = fake_ai.reply_calls
+    assert "Worked out from" not in call["system_prompt"]
+    assert call["max_tokens"] == settings.ai_max_tokens_question
+

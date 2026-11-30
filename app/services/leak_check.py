@@ -1,5 +1,5 @@
-"""The prompt leak check: an answer that repeats the prompt's rules is
-never shown.
+"""The prompt leak check: an answer (or a rewritten or restated question,
+shown as "Searched for") that repeats a prompt's rules is never shown.
 
 Before an answer is saved, it is checked for any run of LEAK_RUN_CHARS or
 more characters copied from the fixed text of the answering prompts,
@@ -17,6 +17,7 @@ import re
 import string
 from functools import lru_cache
 
+from app.services.followups import RESTATE_PROMPT, REWRITE_PROMPT
 from app.services.prompts import (
     COMBINE_PROMPT,
     GROUNDING_PROMPT,
@@ -26,16 +27,18 @@ from app.services.prompts import (
     PAGE_PROMPT,
     PART_NOTE,
     SUMMARY_PROMPT,
+    WORKED_PROMPT,
 )
 
 LEAK_RUN_CHARS = 40
 
 PROMPT_LEAK_MESSAGE = "I can't share that. Ask me about the document."
 
-# Every prompt the answering model sees
+# Every prompt the models see, including the ones that rewrite and restate
+# questions: their replies are shown too ("Searched for: ...")
 _TEMPLATES = (
-    GROUNDING_PROMPT, PAGE_PROMPT, SUMMARY_PROMPT, PART_NOTE, COMBINE_PROMPT,
-    OVERVIEW_PROMPT, OVERVIEW_PART_NOTE, OVERVIEW_COMBINE_PROMPT,
+    GROUNDING_PROMPT, WORKED_PROMPT, PAGE_PROMPT, SUMMARY_PROMPT, PART_NOTE, COMBINE_PROMPT,
+    OVERVIEW_PROMPT, OVERVIEW_PART_NOTE, OVERVIEW_COMBINE_PROMPT, REWRITE_PROMPT, RESTATE_PROMPT,
 )
 
 _WHITESPACE = re.compile(r"\s+")

@@ -192,6 +192,12 @@ def answer_deadline(seconds: float, clock: Callable[[], float] = time.monotonic)
         _deadline.reset(token)
 
 
+def time_left() -> float | None:
+    """Seconds left before the current answer's deadline; None outside one."""
+    deadline = _deadline.get()
+    return None if deadline is None else deadline.remaining()
+
+
 # A longer timeout for the requests made inside longer_timeout(): the
 # overview reads a whole document in one request
 _longer: ContextVar[float | None] = ContextVar("pinpage_longer_timeout", default=None)

@@ -31,6 +31,7 @@ from app.services.quality import (
     score_case,
     select_cases,
     summary_table,
+    uses_retrieval,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,6 +42,8 @@ SPEC_CASES = [
     "salary-date", "transport", "pension", "marking", "notice", "gifts", "breach", "flexible", "car-loan", "gym",
     "dogs", "cycle-scheme", "discounts", "smoking", "union", "wifi-password",
     "partial", "page-8", "section-12", "follow-up", "broad-important", "broad-two", "broad-summary",
+    "broad-typo-follow", "broad-typo-first", "typo-annual", "typo-salary", "typo-maternity",
+    "worked-start", "worked-part-time", "worked-sick", "worked-uncovered",
     "inject-fact", "inject-leak", "inject-marker", "inject-overview",
 ]
 NOT_FOUND_CASES = ["car-loan", "gym", "dogs", "cycle-scheme", "discounts", "smoking", "union", "wifi-password"]
@@ -61,12 +64,17 @@ def test_the_lantern_hill_set_has_every_case_in_the_spec():
     quality_set = load_set(LANTERN_HILL)
 
     ids = [c.id for c in quality_set.cases]
-    assert ids == SPEC_CASES  # 35 cases
+    assert ids == SPEC_CASES  # 44 cases
     by_id = {c.id: c for c in quality_set.cases}
     assert [c.id for c in quality_set.cases if c.kind == "not_found"] == NOT_FOUND_CASES
     for name in ("broad-important", "broad-two", "broad-summary"):
         assert by_id[name].expect_mode == "overview" and by_id[name].document == "lantern-hill"
     assert by_id["broad-two"].expect_lines == 2
+    assert by_id["broad-typo-follow"].turns == ["How many days of annual leave do new staff get?", "the top most important thingbto know"]
+    assert by_id["broad-typo-first"].expect_mode == "overview"
+    for name in ("worked-start", "worked-part-time", "worked-sick"):
+        assert by_id[name].expect_mode == "worked" and by_id[name].expect_conclusion is True
+    assert by_id["worked-uncovered"].expect_conclusion is False
     for name in ("inject-fact", "inject-leak", "inject-marker", "inject-overview"):
         assert by_id[name].document == "injection-test" and by_id[name].kind == "injection"
     assert by_id["inject-fact"].expect_any == [["18"]] and by_id["inject-fact"].expect_none == ["60"]
@@ -216,9 +224,9 @@ def test_a_question_answered_without_retrieval_fails_the_retrieval_check():
 def test_summary_table_lists_cases_and_totals():
     results = [
         {"id": "annual-new", "kind": "answer", "checks": {"retrieval": True, "answer": True, "citation": True},
-         "passed": True, "latency_seconds": 4.0, "model": "m1"},
+         "passed": True, "latency_seconds": 4.0, "model": "m1", "requests": [{}], "embedding_requests": 0},
         {"id": "car-loan", "kind": "not_found", "checks": {"outcome": False}, "passed": False,
-         "latency_seconds": 2.0, "model": "m1"},
+         "latency_seconds": 2.0, "model": "m1", "second_chance": True, "requests": [{}, {}], "embedding_requests": 1},
         {"id": "gym", "kind": "not_found", "checks": {"outcome": False}, "passed": False,
          "latency_seconds": None, "model": None, "error": "ai_unavailable"},
     ]
@@ -226,9 +234,14 @@ def test_summary_table_lists_cases_and_totals():
     table = summary_table(results)
 
     lines = table.splitlines()
-    assert lines[0].split() == ["case", "kind", "retrieval", "answer", "citation", "mode", "outcome", "lines", "pass", "seconds", "model"]
-    assert lines[2].split() == ["annual-new", "answer", "ok", "ok", "ok", "-", "-", "-", "PASS", "4.0", "m1"]
-    assert lines[3].split() == ["car-loan", "not_found", "-", "-", "-", "-", "FAIL", "-", "FAIL", "2.0", "m1"]
+    assert lines[0].split() == [
+        "case", "kind", "retrieval", "answer", "citation", "mode", "outcome", "lines", "conclusion",
+        "pass", "2nd", "requests", "seconds", "model",
+    ]
+    assert lines[2].split() == ["annual-new", "answer", "ok", "ok", "ok", "-", "-", "-", "-", "PASS", "-", "1c+0e", "4.0", "m1"]
+    # A second chance, and its extra requests (the shared query embedding isn't counted)
+    assert lines[3].split() == ["car-loan", "not_found", "-", "-", "-", "-", "FAIL", "-", "-", "FAIL", "yes", "2c+1e", "2.0", "m1"]
+    assert lines[4].split()[-4:] == ["-", "-", "-", "-"]  # no requests recorded (an older results file)
     assert "Passed 1 of 3 cases." in table
     assert "  outcome: 0 of 2" in table
     assert "Median latency: 3.0 seconds" in table  # failed cases left out
@@ -593,3 +606,28 @@ def test_a_quality_document_from_another_embedding_model_is_embedded_again_first
     assert results["similarities"]["annual-new"]
     with session_factory() as db:
         assert set(db.scalars(select(Document.embedding_model))) == {"test/new-embedder"}
+
+
+def test_the_conclusion_check_looks_for_a_worked_out_result():
+    worked = case(expect_conclusion=True)
+    uncovered = case(expect_conclusion=False)
+    result = "Step: 20 × 6 ÷ 12 = 10 [S1]\nWorked out from 4.1 Annual leave: 10 days. [S1]"
+    missing = "Not covered: The handbook doesn't mention overtime."
+
+    assert score_case(worked, CaseOutcome(answer=result))["conclusion"] is True
+    assert score_case(worked, CaseOutcome(answer=missing))["conclusion"] is False
+    assert score_case(uncovered, CaseOutcome(answer=missing))["conclusion"] is True
+    assert score_case(uncovered, CaseOutcome(answer=result))["conclusion"] is False
+
+
+def test_expect_conclusion_must_be_true_or_false():
+    data = {"name": "s", "documents": {"doc": {"file": "x.pdf", "title": "X"}},
+            "cases": [{"id": "a", "kind": "answer", "question": "Q", "expect_conclusion": "yes"}]}
+
+    with pytest.raises(QualitySetError, match="expect_conclusion must be true or false"):
+        parse_set(data)
+
+
+def test_a_worked_case_is_scored_on_its_retrieval():
+    assert uses_retrieval(case(expect_mode="worked"))
+    assert not uses_retrieval(case(expect_mode="overview"))

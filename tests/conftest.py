@@ -112,6 +112,14 @@ def no_overviews_unless_asked(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_second_chance_unless_asked(monkeypatch):
+    """A not found answer gets no second chance in tests, so the FakeAI's
+    uncited reply costs no extra requests; tests of the second chance turn
+    it on (settings.second_chance)."""
+    monkeypatch.setattr(settings, "second_chance", False)
+
+
+@pytest.fixture(autouse=True)
 def fake_storage():
     """Used automatically by every test: the app stores files in memory.
 
