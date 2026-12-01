@@ -153,6 +153,7 @@ All set in `.env`, so they change without code changes:
 | `LOGIN_ATTEMPTS_PER_15_MIN` | 10 | Failed logins per email and per IP address in any 15 minutes; then 429 `too_many_attempts` with `Retry-After`. A successful login doesn't count |
 | `REGISTRATIONS_PER_HOUR` | 5 | Registration attempts per IP address in an hour (taken emails count too); then 429 `too_many_attempts` |
 | `TRUST_PROXY_HEADERS` | false | Set to true only behind a proxy that sets `X-Forwarded-For`: the client's IP address is then the last address in it. Otherwise the header is ignored |
+| `LOG_FORWARDED_FOR` | false | Temporary, for the deploy check: logs the raw `X-Forwarded-For` header and the connection's address on each login and registration, to see which entry is the visitor. IP addresses are personal data: turn it on only for the check |
 | `CHUNK_SIZE`, `CHUNK_OVERLAP` | 1000, 150 | Characters per chunk, and characters neighbouring chunks share |
 | `EMBEDDING_BATCH_SIZE` | 64 | Chunks per embedding request |
 | `AI_REQUESTS_PER_MINUTE` | 15 | AI requests a minute at most, safely under OpenRouter's 20. Each request gets at most 2 attempts |

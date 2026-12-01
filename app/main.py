@@ -27,6 +27,8 @@ def log_startup_warnings(config: Settings) -> None:
     refuse them in production), and worth a line in the log."""
     if config.ai_provider == "fake":
         logger.warning("AI_PROVIDER=fake: embeddings and answers are fake, for local development only")
+    if config.log_forwarded_for:
+        logger.warning("LOG_FORWARDED_FOR=true: logins and registrations log IP addresses; turn it off after the deploy check")
     if not config.allowed_origin_list:
         logger.warning("ALLOWED_ORIGINS is set but empty: no browser origin may call the API, not even the frontend")
 

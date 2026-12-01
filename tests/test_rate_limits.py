@@ -1,6 +1,8 @@
 """Rate limits on login and registration, kept in memory. The clock is
 fake where time matters; no test waits."""
 
+import logging
+
 import pytest
 
 from app.core import rate_limits
@@ -65,6 +67,23 @@ def assert_too_many(response, minutes=15):
 
 # --- Login -------------------------------------------------------------------------------------------
 
+def test_forwarded_addresses_are_logged_only_when_switched_on(login, limits, clock, caplog, monkeypatch):
+    caplog.set_level(logging.DEBUG, logger="app.core.rate_limits")
+    limits()
+
+    def logged():
+        return [r.getMessage() for r in caplog.records if r.name == "app.core.rate_limits"]
+
+    login("alice@example.com", forwarded_for="203.0.113.7, 198.51.100.1")
+    assert logged() == []  # off by default: nothing at all
+
+    monkeypatch.setattr(settings, "log_forwarded_for", True)
+    login("alice@example.com", forwarded_for="203.0.113.7, 198.51.100.1")
+
+    # The header and the connection's address, nothing else (no email)
+    assert logged() == ["x-forwarded-for='203.0.113.7, 198.51.100.1' connection=testclient"]
+
+
 def test_the_default_limits_are_the_specs():
     from app.core.config import Settings
 
@@ -72,6 +91,7 @@ def test_the_default_limits_are_the_specs():
     assert defaults["login_attempts_per_15_min"].default == 10
     assert defaults["registrations_per_hour"].default == 5
     assert defaults["trust_proxy_headers"].default is False
+    assert defaults["log_forwarded_for"].default is False
 
 
 def test_failed_logins_for_one_email_are_limited_then_429_with_retry_after(register, login, limits, clock):

@@ -11,6 +11,7 @@ several workers (or several instances), this must move to a shared store
 such as Redis, or each worker would allow the full limit.
 """
 
+import logging
 import math
 import threading
 import time
@@ -74,6 +75,8 @@ class SlidingWindow:
             self._events.clear()
 
 
+logger = logging.getLogger(__name__)
+
 failed_logins = SlidingWindow(LOGIN_WINDOW_SECONDS)
 registrations = SlidingWindow(REGISTRATION_WINDOW_SECONDS)
 
@@ -82,6 +85,14 @@ def client_ip(request: Request) -> str:
     """The connection's address, or, only when TRUST_PROXY_HEADERS is true
     (behind a proxy that adds it), the last address in X-Forwarded-For: the
     one our proxy saw. Earlier entries are whatever the client sent."""
+    if settings.log_forwarded_for:
+        # Temporary (LOG_FORWARDED_FOR): the header as received and the
+        # connection's address, nothing else, to see which entry is the visitor
+        logger.info(
+            "x-forwarded-for=%r connection=%s",
+            request.headers.get("x-forwarded-for"),
+            request.client.host if request.client else None,
+        )
     if settings.trust_proxy_headers:
         forwarded = [part.strip() for part in request.headers.get("x-forwarded-for", "").split(",") if part.strip()]
         if forwarded:

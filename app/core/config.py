@@ -44,6 +44,10 @@ class Settings(BaseSettings):
     # true only behind a proxy that sets X-Forwarded-For: the client's IP
     # address is then the last one in it, not the connection's
     trust_proxy_headers: bool = False
+    # Temporary, for the deploy check: logs the raw X-Forwarded-For header and
+    # the connection's address on each login and registration. Those are IP
+    # addresses, so turn it on only for the check, then remove it
+    log_forwarded_for: bool = False
 
     # Cloudflare R2, where the original PDFs are stored. All required.
     r2_account_id: str
