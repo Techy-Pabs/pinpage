@@ -115,8 +115,9 @@ class Settings(BaseSettings):
     # A question about the asker's own situation, answered step by step
     ai_max_tokens_worked: int = Field(default=3000, gt=0)
     # OpenRouter's reasoning effort for a worked-out answer; empty: the
-    # model's own default (high for Nemotron 3 Ultra). Measured in quality/RESULTS.md
-    ai_reasoning_effort_worked: Literal["", "none", "minimal", "low", "medium", "high"] = ""
+    # model's own default (high for Nemotron 3 Ultra). Medium finished the
+    # part time case in about half the reasoning high used (quality/RESULTS.md)
+    ai_reasoning_effort_worked: Literal["", "none", "minimal", "low", "medium", "high"] = "medium"
     ai_max_tokens_page: int = Field(default=2500, gt=0)
     # Each summary part and the request combining them
     ai_max_tokens_summary: int = Field(default=3000, gt=0)

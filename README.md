@@ -170,7 +170,7 @@ All set in `.env`, so they change without code changes:
 | `AI_MAX_TOKENS_QUESTION`, `AI_MAX_TOKENS_PAGE`, `AI_MAX_TOKENS_SUMMARY` | 2000, 2500, 3000 | Output tokens for an answer, a page answer and each summary request, set from the Milestone 4 quality runs (`quality/RESULTS.md`). The model's reasoning counts too. A reply cut off by its limit is not retried: it is trimmed after its last valid marker, or, with nothing cited, gives 503 `ai_unavailable` (nothing saved or counted) |
 | `REWRITE_FOLLOW_UPS` | true | Rewrite short follow up questions before retrieval; false turns it off |
 | `AI_MAX_TOKENS_WORKED` | 3000 | Output tokens for a worked-out answer (rules, steps and a result) |
-| `AI_REASONING_EFFORT_WORKED` | empty | OpenRouter's reasoning effort for a worked-out answer (`none`, `minimal`, `low`, `medium`, `high`); empty leaves the model's default |
+| `AI_REASONING_EFFORT_WORKED` | medium | OpenRouter's reasoning effort for a worked-out answer (`none`, `minimal`, `low`, `medium`, `high`); empty leaves the model's default (high for Nemotron 3 Ultra) |
 | `SECOND_CHANCE`, `SECOND_CHANCE_MIN_SECONDS` | true, 35 | Restate a question that would be not found and search again, once, if at least this many seconds of the answer's time are left |
 | `SUMMARY_MAX_PARTS` | 4 | Parts one summary may use (so at most 5 requests); above that, Pinpage suggests the subsections instead. A summary counts as one question |
 

@@ -563,12 +563,15 @@ def test_a_worked_out_answer_asks_for_the_reasoning_effort_setting_and_others_do
     assert [call["reasoning_effort"] for call in fake_ai.reply_calls] == ["medium", None]
 
 
-def test_a_second_chance_needs_35_seconds_by_default():
+def test_a_second_chance_needs_35_seconds_by_default(monkeypatch):
     from app.core.config import Settings
 
-    assert Settings().second_chance_min_seconds == 35
-    assert Settings().ai_reasoning_effort_worked == ""  # the model's default until measured
-    assert Settings().ai_max_tokens_worked == 3000
+    # The defaults themselves, whatever the container's environment sets
+    for name in ("SECOND_CHANCE_MIN_SECONDS", "AI_REASONING_EFFORT_WORKED", "AI_MAX_TOKENS_WORKED"):
+        monkeypatch.delenv(name, raising=False)
+    assert Settings(_env_file=None).second_chance_min_seconds == 35
+    assert Settings(_env_file=None).ai_reasoning_effort_worked == "medium"  # measured in quality/RESULTS.md
+    assert Settings(_env_file=None).ai_max_tokens_worked == 3000
 
 
 def test_a_plain_answer_is_not_worked():

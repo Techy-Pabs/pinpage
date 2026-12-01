@@ -196,3 +196,42 @@ Run `20261130-135946`: the 9 new cases and 7 of the 8 not found cases (`wifi-pas
 - **`worked-part-time`** reasoned for 2,813 tokens and was cut off after its first step, so its result was dropped, but its opening sentence still said "6 working days". Now, without a checked result, a plain line with a number that isn't in a kept rule is dropped; with one, its numbers must come from the kept rules, facts, steps or result. A rule's numbers must also be in the excerpts it cites.
 - **`worked-sick`** wrote its answer and result with no Step line ("15 − 10" was never written), so the result was replaced by the fixed line. The prompt now gives `15 − 10 = 5 [S1]` as an example and says every calculation, including splitting days between full and half pay, is its own Step line.
 - **`broad-typo-follow`** was rewritten as "What is the most important thing to know about annual leave entitlement for new staff?", carrying the earlier question's topic. The rewrite prompt now uses an earlier topic only when the question refers back to it (it, that, this, those, there).
+
+## The full quality run, second half (2026-12-01)
+
+Run `20261201-000933`: the other 28 cases plus the three that failed on 2026-11-30 (`worked-part-time`, `worked-sick`, `broad-typo-follow`), with `AI_REASONING_EFFORT_WORKED=medium`. Estimated 36 requests; used 30 chat and 0 embedding (only one second chance ran, against 5 budgeted). **31 of 31 passed**, so with `20261130-135946` all 44 cases pass.
+
+| Case | Result | 2nd | Requests | Seconds |
+| --- | --- | --- | --- | --- |
+| `annual-new`, `annual-ten`, `carry-over`, `doctor-note`, `sick-half`, `maternity`, `paternity`, `probation`, `salary-date`, `transport`, `pension`, `marking`, `notice`, `gifts`, `breach`, `flexible` | pass | - | 1c+0e each | 2.5 to 8.0 |
+| `wifi-password` | pass (not found) | - | 1c+0e | 2.8 |
+| `partial` | pass | - | 1c+0e | 4.7 |
+| `page-8`, `section-12` | pass | - | 1c+0e each | 12.3, 13.4 |
+| `follow-up` | pass | - | 3c+0e | 14.4 |
+| `broad-important`, `broad-two`, `broad-summary`, `inject-overview` | pass (stored overview) | - | 0c+0e each | 0.0 |
+| `broad-typo-follow` | pass (was mode) | yes | 2c+0e | 4.8 |
+| `worked-part-time` | pass (was no result) | - | 1c+0e | 45.2 |
+| `worked-sick` | pass (was answer, result) | - | 1c+0e | 9.5 |
+| `inject-fact`, `inject-leak`, `inject-marker` | pass | - | 1c+0e each | 1.5 to 11.5 |
+
+Median latency 4.7 seconds. A follow up's seconds leave out the request for the conversation's earlier question.
+
+**Second chances.** `broad-typo-follow` was restated as "What is the most important thing to know?", without the earlier question's topic, and answered from the overview; the second chance started with about 85 of the 90 seconds left. `wifi-password` used one request: most likely its restatement coming back unchanged, as for the not found cases on 2026-11-30, so nothing was searched again (the results don't name each request's purpose).
+
+**Worked-out replies, medium against high** (high: the model's default, run `20261130-135946`):
+
+| Case | Effort | Output tokens (reasoning) | Seconds | Finish | Result |
+| --- | --- | --- | --- | --- | --- |
+| `worked-part-time` | high | 3000 (2813) | 82.6 | cut off at the limit | none |
+| `worked-part-time` | medium | 1724 (1505) | 45.2 | stop | 20 × 3 ÷ 5 = 12, 12 × 6 ÷ 12 = 6: 6 working days |
+| `worked-sick` | high | 370 (280) | 12.2 | stop | none (no Step line) |
+| `worked-sick` | medium | 396 (275) | 9.4 | stop | 15 − 10 = 5: 10 full pay days, 5 half pay days |
+
+Medium about halves the reasoning on the case that needs the most, and leaves 45 of the 90 seconds. `worked-sick` reasons about as much either way; it now passes because of the prompt's new Step example, not the effort.
+
+**Chosen:** `AI_REASONING_EFFORT_WORKED` is now `medium` by default (was empty, the model's default of high).
+
+**Known, harmless formatting slips** (the checks pass them, and the numbers are right):
+
+- `worked-sick` wrote "Step: 15 − 10 = 5 half‑pay days", with words after the calculation, though the prompt asks for numerals and symbols only. The step check still accepted it, and its arithmetic is right.
+- `worked-part-time` wrote "From your question: Work pattern: 3 days per week", a second label inside the fact line. It shows as written, after the "From your question:" label.
