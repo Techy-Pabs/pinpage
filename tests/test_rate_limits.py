@@ -88,6 +88,17 @@ def test_failed_logins_for_one_email_are_limited_then_429_with_retry_after(regis
     assert_too_many(login("ALICE@example.com", PASSWORD))
 
 
+def test_failed_logins_with_different_capitals_count_against_one_email(register, login, limits, clock):
+    limits(logins=3, trust_proxy=True)  # a new IP address each time, so only the email limit applies
+    register("alice@example.com", PASSWORD)
+
+    for n, email in enumerate(["alice@example.com", "Alice@Example.COM", "ALICE@EXAMPLE.COM"]):
+        assert login(email, forwarded_for=f"203.0.113.{n}").status_code == 401
+
+    assert_too_many(login("aLiCe@example.com", PASSWORD, forwarded_for="203.0.113.9"))
+    assert rate_limits.login_keys("Alice@Example.COM", "ip")[0] == rate_limits.login_keys("alice@example.com", "ip")[0]
+
+
 def test_the_429_never_says_whether_the_email_exists(register, login, limits, clock, monkeypatch):
     limits(logins=2, trust_proxy=True)  # separate IP addresses, so only the email limit applies
     register("alice@example.com", PASSWORD)

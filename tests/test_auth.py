@@ -65,6 +65,15 @@ def test_login_succeeds(client, register):
     assert response.json()["access_token"]
 
 
+def test_login_ignores_the_capitals_in_the_email(client, register):
+    register("alice@example.com", "correct-horse")
+
+    response = client.post("/auth/login", json={"email": "Alice@Example.COM", "password": "correct-horse"})
+
+    assert response.status_code == 200
+    assert response.json()["access_token"]
+
+
 def test_login_wrong_password_and_unknown_email_return_same_401(client, register):
     register("alice@example.com", "correct-horse")
 

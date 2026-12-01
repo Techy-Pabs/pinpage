@@ -31,6 +31,7 @@ FAKE_AI_MARK_REVISION = "5e7a2c9d4b61"
 STAGE_REVISION = "9d4f6b2a8c13"
 EMBEDDING_MODEL_REVISION = "b8e1f3a6c2d7"
 OVERVIEW_REVISION = "c3d9e5f1a7b4"
+WORKED_REVISION = "d4e8a2c6f9b1"
 M1_TABLES = {"users", "workspaces", "workspace_members", "documents", "document_pages"}
 RUN_A_TABLES = M1_TABLES | {"document_sections", "document_chunks"}
 CONVERSATION_TABLES = RUN_A_TABLES | {"conversations", "messages"}
@@ -83,7 +84,10 @@ def test_upgrade_downgrade_and_upgrade_again(migrations_engine, alembic_config):
     command.upgrade(alembic_config, "head")
     assert tables(migrations_engine) == ALL_TABLES
 
-    command.downgrade(alembic_config, "-1")  # undo only the worked answer mode
+    command.downgrade(alembic_config, "-1")  # undo only the email index ignoring case
+    assert tables(migrations_engine) == ALL_TABLES
+
+    command.downgrade(alembic_config, "-1")  # then only the worked answer mode
     assert tables(migrations_engine) == ALL_TABLES
 
     command.downgrade(alembic_config, "-1")  # then only the overviews
@@ -420,3 +424,46 @@ def test_worked_answers_become_question_answers_on_downgrade(migrations_engine, 
         assert conn.scalar(text("SELECT mode FROM messages")) == "question"
         with pytest.raises(Exception, match="ck_messages_mode_matches_role"):
             conn.execute(text("UPDATE messages SET mode = 'worked'"))
+
+
+def add_user(conn, email: str) -> None:
+    conn.execute(text("INSERT INTO users (id, email, password_hash) VALUES (gen_random_uuid(), :e, 'x')"), {"e": email})
+
+
+def test_emails_are_unique_ignoring_case(migrations_engine, alembic_config):
+    command.upgrade(alembic_config, "head")
+    with migrations_engine.begin() as conn:
+        add_user(conn, "alice@example.com")
+
+    with pytest.raises(Exception, match="ix_users_email"), migrations_engine.begin() as conn:
+        add_user(conn, "Alice@Example.COM")
+
+
+def test_the_email_index_migration_stops_on_accounts_differing_only_in_case(migrations_engine, alembic_config):
+    command.upgrade(alembic_config, WORKED_REVISION)
+    with migrations_engine.begin() as conn:
+        add_user(conn, "alice@example.com")
+        add_user(conn, "Alice@example.com")  # allowed by the old index
+        add_user(conn, "bob@example.com")
+
+    with pytest.raises(RuntimeError, match="1 email address") as raised:
+        command.upgrade(alembic_config, "head")
+    assert "alice" not in str(raised.value).lower()  # never an address in the deploy log
+
+    with migrations_engine.connect() as conn:  # nothing changed
+        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == WORKED_REVISION
+        assert conn.scalar(text("SELECT indexdef FROM pg_indexes WHERE indexname = 'ix_users_email'")).endswith("(email)")
+        assert conn.scalar(text("SELECT count(*) FROM users")) == 3
+
+
+def test_the_email_index_downgrade_goes_back_to_exact_case(migrations_engine, alembic_config):
+    command.upgrade(alembic_config, "head")
+    with migrations_engine.begin() as conn:
+        add_user(conn, "alice@example.com")
+
+    command.downgrade(alembic_config, WORKED_REVISION)
+
+    with migrations_engine.begin() as conn:
+        add_user(conn, "Alice@example.com")  # differs in case: allowed again
+    with pytest.raises(Exception, match="ix_users_email"), migrations_engine.begin() as conn:
+        add_user(conn, "alice@example.com")

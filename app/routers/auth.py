@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, Request, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -29,12 +29,12 @@ def invalid_credentials() -> ApiError:
     return ApiError(status.HTTP_401_UNAUTHORIZED, "invalid_credentials", "Incorrect email or password")
 
 
-# The unique index on users.email (named by the convention in app.db.base)
+# The unique index on lower(users.email)
 EMAIL_UNIQUE_INDEX = "ix_users_email"
 
 
 def email_registered(db: Session, email: str) -> bool:
-    return db.scalar(select(User.id).where(User.email == email)) is not None
+    return db.scalar(select(User.id).where(func.lower(User.email) == email)) is not None
 
 
 def violates_unique_email(error: IntegrityError) -> bool:
@@ -89,7 +89,7 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
     login doesn't count."""
     ip = rate_limits.client_ip(request)
     rate_limits.check_login(body.email, ip)
-    user = db.scalar(select(User).where(User.email == body.email))
+    user = db.scalar(select(User).where(func.lower(User.email) == body.email))
 
     if user is None:
         verify_password(body.password, DUMMY_HASH)

@@ -44,7 +44,7 @@ def main() -> int:
 
     print(f"Database: {database_label()}")
     with SessionLocal() as db:
-        user = db.scalar(select(User).where(User.email == email))
+        user = db.scalar(select(User).where(func.lower(User.email) == email))
         if user is None:
             print(f"No user with the email {email}. Nothing was changed.")
             print("Accounts are never created by this command: register first, then promote.")
