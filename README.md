@@ -129,7 +129,7 @@ A document in a response has: `id`, `title`, `original_filename`, `size_bytes`, 
 | `no_text_layer` | At least 80% of pages have fewer than 20 characters: probably a scan |
 | `unreadable` | The PDF is damaged: pypdf can't open it |
 | `too_complex` | Reading the PDF took longer than `PDF_PARSE_TIME_LIMIT_SECONDS` (it is read in a separate process, which is stopped). Can't be retried: save it again as a new PDF, or upload a shorter file |
-| `interrupted` | The file couldn't be read from storage, the database failed during processing, or the document was still processing `PROCESSING_TIMEOUT_MINUTES` after its upload or retry (e.g. because the server restarted; checked when the app starts). Can be retried |
+| `interrupted` | The file couldn't be read from storage, the database failed during processing, or processing made no progress for `PROCESSING_TIMEOUT_MINUTES` (e.g. because the server restarted or went to sleep; checked when the app starts and whenever documents are listed). Can be retried |
 | `ai_unavailable` | Embeddings couldn't be created (OpenRouter down, rate limited, or no key). Can be retried |
 
 `error_message` is always a sentence written by us, never exception text. A document that failed because of its file keeps nothing: delete it and upload a fixed file. One that failed with `interrupted` or `ai_unavailable` keeps the stages it finished, so `POST /documents/{id}/retry` carries on from there.
@@ -144,7 +144,7 @@ All set in `.env`, so they change without code changes:
 | `MAX_PAGES` | 100 | Longest document |
 | `MAX_DOCUMENTS_PER_WORKSPACE` | 10 | Processing and ready documents per workspace (failed ones don't count) |
 | `SIGNED_URL_SECONDS` | 300 | How long a link to an original file works |
-| `PROCESSING_TIMEOUT_MINUTES` | 15 | When a document still processing counts as interrupted |
+| `PROCESSING_TIMEOUT_MINUTES` | 15 | How long a document can be processing, or its overview being written, with no progress before it counts as interrupted |
 | `PDF_PARSE_TIME_LIMIT_SECONDS` | 60 | Longest time reading one PDF may take, in a separate process; then it fails with `too_complex` |
 | `JWT_EXPIRE_MINUTES` | 30 | How long a login lasts |
 | `ALLOWED_ORIGINS` | required in production; `http://localhost:5173` in development | Browser origins allowed to call the API (CORS), comma separated: exact origins, no wildcard or path. With `APP_ENV=production` the app refuses to start if it is unset or empty; in development, set but empty logs a warning (no browser may call the API) |
@@ -278,6 +278,83 @@ docker compose exec api python -m app.cli.users demote someone@example.com
 ```
 
 The change takes effect on the user's next request; no new login is needed.
+
+## Deploying
+
+The API runs on Render from the `Dockerfile`, the database on Neon, the web app on Vercel, and the PDFs in their own production R2 bucket. This section names every variable but never a value: real values go into the dashboards only, never into a commit.
+
+### 1. Choose the names
+
+The API and the web app need each other's address, so choose the Render service name and the Vercel project name first. `web/vercel.json` assumes `pinpage-api` and `pinpage`. In its `Content-Security-Policy` line, before deploying:
+
+- Replace `ACCOUNT-ID` with the Cloudflare account ID. **Until you do, the browser blocks every PDF.** It isn't a secret: every signed link contains it.
+- Replace `pinpage-api` if the Render address is different.
+
+The Vercel address isn't in that file. It goes in `ALLOWED_ORIGINS` (Render) and the R2 CORS rule.
+
+Render and Vercel both deploy the `main` branch on GitHub.
+
+### 2. Neon (database)
+
+1. Create a project in the region you will use on Render.
+2. Copy the **direct** connection string, not the pooled one. It becomes `DATABASE_URL`; keep its `sslmode` option.
+
+The first migration turns pgvector on.
+
+### 3. R2 (files)
+
+1. Create a new, private bucket for production. Don't reuse the development one.
+2. Create an API token with Object Read & Write on that bucket only. It gives the two access keys, shown once.
+3. Set the bucket's CORS policy to the rule under [The web app](#the-web-app), with the exact Vercel origin (`https://<project>.vercel.app`, no trailing slash) as its only `AllowedOrigins` entry.
+
+### 4. Render (API)
+
+Create a Web Service from the repository: runtime Docker, branch `main`, root directory empty, Docker command empty, **Health Check Path** `/health`. Set:
+
+| Variable | Where the value comes from |
+| --- | --- |
+| `APP_ENV` | `production` |
+| `DATABASE_URL` | Neon, the direct connection string |
+| `JWT_SECRET` | A new one, only for production: `python3 -c "import secrets; print(secrets.token_urlsafe(64))"` |
+| `ALLOWED_ORIGINS` | The exact Vercel origin. The app refuses to start without it |
+| `R2_ACCOUNT_ID` | Cloudflare, the R2 overview page |
+| `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | The production R2 token |
+| `R2_BUCKET` | The production bucket's name |
+| `AI_PROVIDER` | `openrouter` |
+| `OPENROUTER_API_KEY` | openrouter.ai/keys |
+| `TRUST_PROXY_HEADERS` | `false` until the forwarded address check below |
+| `LOG_FORWARDED_FOR` | `true` only during that check, then `false` |
+
+Every other setting has a default (see [Limits](#limits) and `.env.example`). `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB` are only for the local database. Render sets `PORT` itself. Run one instance: the login limits are kept in memory.
+
+`scripts/start.sh` runs the migrations on every start, then the API. If a migration fails the container stops, so the API never runs on a database that isn't up to date. `/health` only says the process is up; it doesn't check the database or R2.
+
+**The free plan sleeps** after 15 minutes without a request, and the next request waits about a minute. Processing and overviews run inside the API process, so sleeping or a deploy cuts them off. A document or overview that has made no progress for `PROCESSING_TIMEOUT_MINUTES` is marked interrupted the next time documents are listed (or the app starts), and can then be retried from where it stopped.
+
+### 5. Vercel (web app)
+
+Import the repository with root directory `web` and the Vite preset. Set one variable, for Production:
+
+| Variable | Where the value comes from |
+| --- | --- |
+| `VITE_API_URL` | The Render address, `https://<service>.onrender.com` |
+
+It is built into the page, so it is public, and changing it needs a new deployment. Never put a secret in a `VITE_` variable. Preview deployments have other addresses, so the API and R2 refuse them.
+
+`web/vercel.json` serves the app for every path, so reloading a document's address works, and sets the security headers. The Content Security Policy allows requests only to the app itself, the API and this account's R2 address.
+
+### 6. Check it
+
+1. `https://<service>.onrender.com/health` answers `{"status":"ok","service":"pinpage"}`, and the Render log shows the migrations and no errors.
+2. `curl -sI https://<project>.vercel.app/` shows the security headers, and reloading a document's page doesn't give a 404.
+3. **Which forwarded address is the visitor's.** With `TRUST_PROXY_HEADERS=false` and `LOG_FORWARDED_FOR=true`:
+   1. Find your public IP address, and sign in once from the browser.
+   2. Send one failed login with a made up `X-Forwarded-For: 1.2.3.4` header.
+   3. Read the `x-forwarded-for=… connection=…` lines in the Render log. If your own address is the **last** entry both times, set `TRUST_PROXY_HEADERS=true`. If it isn't, leave it `false`: `client_ip` in `app/core/rate_limits.py` needs changing first.
+   4. Once it is `true`, send 11 failed logins, each with a different made up email and header address: the 11th must get 429.
+   5. Set `LOG_FORWARDED_FOR=false`. Those lines hold IP addresses.
+4. Upload `docs/demo/lantern-hill-staff-handbook.pdf`, wait for `ready` and its overview, ask a question and click the mark in the margin. The PDF opens at that page, and the browser console shows no Content Security Policy errors.
+5. Leave it for 20 minutes, then open it again: it wakes up and the document is still there.
 
 ## Security notes
 

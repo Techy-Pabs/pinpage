@@ -67,8 +67,8 @@ class Settings(BaseSettings):
     # Only processing and ready documents count; failed ones don't
     max_documents_per_workspace: int = Field(default=10, gt=0)
 
-    # Processing limits. A longer document fails with too_many_pages; one still
-    # processing after the timeout is marked interrupted when the app starts.
+    # Processing limits. A longer document fails with too_many_pages; one
+    # processing with no progress for the timeout is marked interrupted.
     max_pages: int = Field(default=100, gt=0)
     processing_timeout_minutes: int = Field(default=15, gt=0)
     # Reading one PDF runs in a separate process, stopped after this long;

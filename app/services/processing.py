@@ -219,6 +219,9 @@ def _embed_missing(session_factory: sessionmaker, ai: AIClient, document_id: uui
             )
             # Saved with the batch: vectors are only ever searched with the same model's
             document.embedding_model = ai.embedding_id
+            # Still alive (see stuck_work). Set by hand: from the second batch
+            # on nothing else on the row changes, so onupdate wouldn't fire
+            document.updated_at = func.now()
 
 
 def _finish_ready(session_factory: sessionmaker, document_id: uuid.UUID) -> None:
@@ -326,11 +329,11 @@ def process_document(
         try:
             _finish_failed(session_factory, document_id, "interrupted")
         except Exception as second:
-            # Still processing; the startup check will mark it interrupted
+            # Still processing; the stuck work check will mark it interrupted
             logger.error("Could not mark document %s as failed (%s)", document_id, type(second).__name__)
 
 
-# --- At startup ------------------------------------------------------------------------------
+# --- Stuck and stale documents ---------------------------------------------------------------
 
 def forget_embeddings(db: Session, document: Document) -> None:
     """Every chunk loses its embedding, so stage 3 embeds them all again,
@@ -381,7 +384,8 @@ def mark_stuck_documents(session_factory: sessionmaker, timeout_minutes: int) ->
     """Documents still processing after the timeout can't finish any more
     (the server restarted mid task): mark them failed with interrupted.
 
-    Counted from updated_at, which an upload or a retry sets. What they had
+    Counted from updated_at, which an upload, a retry, each stage and each
+    embedding batch set (see stuck_work for when this runs). What they had
     finished is kept, so a retry resumes from there. Uses the database's
     clock, so the app's clock can't make it wrong.
     """

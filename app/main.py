@@ -13,8 +13,8 @@ from app.core.errors import DEFAULT_CODES, ApiError, error_body
 from app.db.session import SessionLocal
 from app.routers import auth, conversations, documents, limits, overview, usage
 from app.dependencies import get_ai
-from app.services.overview import mark_stuck_overviews
-from app.services.processing import count_stale_documents, mark_stuck_documents
+from app.services.processing import count_stale_documents
+from app.services.stuck_work import mark_stuck_work
 
 # Show INFO logs from our own modules
 logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(name)s: %(message)s")
@@ -38,12 +38,7 @@ async def lifespan(app: FastAPI):
     # Runs once when the app starts, with the session factory kept on
     # app.state (see below), the same one background tasks get
     log_startup_warnings(settings)
-    try:
-        mark_stuck_documents(app.state.session_factory, settings.processing_timeout_minutes)
-        mark_stuck_overviews(app.state.session_factory, settings.processing_timeout_minutes)
-    except Exception as error:
-        # A housekeeping step: log it and start anyway
-        logger.error("Startup check for stuck documents failed (%s)", type(error).__name__)
+    mark_stuck_work(app.state.session_factory)
     try:
         ai = app.dependency_overrides.get(get_ai, get_ai)()
         stale = count_stale_documents(app.state.session_factory, ai)

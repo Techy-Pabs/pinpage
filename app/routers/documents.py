@@ -16,6 +16,7 @@ from app.services import documents as docs
 from app.services.ai import AIClient
 from app.services.processing import is_stale, process_document, restart_processing
 from app.services.storage import UNAVAILABLE_MESSAGE, Storage, StorageError, document_key
+from app.services.stuck_work import mark_stuck_work
 from app.services.uploads import Upload, UploadInvalid, UploadTooLarge, read_upload
 from app.services.workspaces import get_personal_workspace
 
@@ -274,11 +275,20 @@ def visible_document(
 
 @router.get("", response_model=list[DocumentResponse], summary="List your documents")
 def list_documents(
-    current_user: User = Depends(get_current_user), db: Session = Depends(get_db), ai: AIClient = Depends(get_ai)
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    ai: AIClient = Depends(get_ai),
+    session_factory: sessionmaker = Depends(get_session_factory),
 ):
     """Every document in your workspace, newest first, in any status.
     needs_reembedding: ready, but embedded by another model (or the local
-    test AI); retry it before asking questions."""
+    test AI); retry it before asking questions. A document whose processing
+    was cut off is listed as failed (interrupted) once it has been silent for
+    PROCESSING_TIMEOUT_MINUTES, and can then be retried."""
+    # Signing in only read: end that transaction, so this request gives its
+    # connection back before the check takes one
+    db.commit()
+    mark_stuck_work(session_factory)
     return [respond(document, ai) for document in docs.list_visible_documents(db, current_user.id)]
 
 

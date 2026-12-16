@@ -23,9 +23,10 @@ marked unavailable, and POST /documents/{id}/overview/retry writes it again
 import logging
 import re
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import settings
@@ -243,20 +244,28 @@ def _ask(ai: AIClient, prompt: str, models: list[str]) -> str:
 
 
 def _draft(
-    ai: AIClient, title: str, excerpts: list[RetrievedChunk], sections: list[TopSection], models: list[str]
+    ai: AIClient, title: str, excerpts: list[RetrievedChunk], sections: list[TopSection], models: list[str],
+    still_writing: Callable[[], None],
 ) -> OverviewDraft:
     """The checked reply: one request, or one per part plus one to combine.
-    models collects which chat model answered each request."""
+    models collects which chat model answered each request; still_writing is
+    called after each reply."""
+
+    def ask(prompt: str) -> str:
+        reply = _ask(ai, prompt, models)
+        still_writing()
+        return reply
+
     labels = [s.label for s in sections]
     parts = parts_of(excerpts)
     with longer_timeout(settings.ai_timeout_seconds_overview):
         if len(parts) == 1:
-            reply = _ask(ai, build_overview_prompt(title, list(enumerate(excerpts)), labels), models)
+            reply = ask(build_overview_prompt(title, list(enumerate(excerpts)), labels))
             return parse_reply(reply, excerpts, sections)
 
         drafts = [
             parse_reply(
-                _ask(ai, build_overview_prompt(title, [(i, excerpts[i]) for i in part], labels, part=n, parts=len(parts)), models),
+                ask(build_overview_prompt(title, [(i, excerpts[i]) for i in part], labels, part=n, parts=len(parts))),
                 excerpts, sections,
             )
             for n, part in enumerate(parts, start=1)
@@ -267,7 +276,7 @@ def _draft(
             for draft in drafts for point in draft.points
         ]
         combined = parse_reply(
-            _ask(ai, build_overview_combine_prompt(title, candidates), models), excerpts, sections
+            ask(build_overview_combine_prompt(title, candidates)), excerpts, sections
         ) if candidates else OverviewDraft()
 
     merged = OverviewDraft(points=combined.points)
@@ -304,6 +313,17 @@ def start_overview(db: Session, document: Document) -> None:
     else:
         overview.status = OVERVIEW_WRITING
         overview.error_code = None
+        overview.updated_at = func.now()  # even if it already said writing: the wait starts now
+
+
+def _still_writing(session_factory: sessionmaker, document_id: uuid.UUID) -> None:
+    """Sets updated_at, so the stuck work check leaves a long overview alone."""
+    with session_factory() as db, db.begin():
+        db.execute(
+            update(DocumentOverview)
+            .where(DocumentOverview.document_id == document_id, DocumentOverview.status == OVERVIEW_WRITING)
+            .values(updated_at=func.now())
+        )
 
 
 def ensure_overview(document_id: uuid.UUID, ai: AIClient, session_factory: sessionmaker) -> None:
@@ -341,7 +361,9 @@ def write_overview(document_id: uuid.UUID, ai: AIClient, session_factory: sessio
 
         models: list[str] = []
         try:
-            draft = _draft(ai, title, excerpts, sections, models)
+            draft = _draft(
+                ai, title, excerpts, sections, models, lambda: _still_writing(session_factory, document_id)
+            )
             questions = answerable_questions(session_factory, ai, document_id, draft.questions)
         except AIServiceError as error:
             logger.warning("Overview of document %s not written: the AI failed (%s)", document_id, error)
@@ -373,8 +395,6 @@ def mark_stuck_overviews(session_factory: sessionmaker, timeout_minutes: int) ->
     """Overviews still being written after the timeout can't finish any more
     (the server restarted while writing one): mark them unavailable, so they
     can be retried. Uses the database's clock."""
-    from sqlalchemy import func, update
-
     cutoff = func.now() - func.make_interval(0, 0, 0, 0, 0, timeout_minutes)
     with session_factory() as db, db.begin():
         stuck = db.scalars(
